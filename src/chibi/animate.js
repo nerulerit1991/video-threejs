@@ -51,13 +51,17 @@ export function locate(shots, t) {
       const local = t - start
       const prev = i > 0 ? shots[i - 1] : shots[i]
       // a cut starts the shot at once, with no blend from the last one
-      const w = i > 0 && !shots[i].cut ? smooth(clamp01(local / BLEND)) : 1
+      // (after a text card the picture comes back as a cut too: nothing to blend from)
+      const w = i > 0 && !shots[i].cut && !shots[i - 1].card ? smooth(clamp01(local / BLEND)) : 1
       return { index: i, shot: shots[i], prev, local, w, start }
     }
     start += len
   }
   return { index: 0, shot: shots[0], prev: shots[0], local: t, w: 1, start: 0 }
 }
+
+// A shot's camera effect; POV has none (it moves with the character's head).
+const moveOf = (shot) => (shot.camera === 'pov' ? 'none' : shot.move || 'none')
 
 // ---------- solid scenery ----------
 // The backdrop's solid footprints (trunks, clumps, huts): circles the character
@@ -66,28 +70,48 @@ let OBSTACLES = null
 // how close the character's middle gets to a trunk: the big head sticks out
 // about this far, so stopping here keeps it (and the push) clear of the bark
 const BODY_RADIUS = 0.95
+// o = { period, offsetX, list: [[x, z, r]] circles, boxes?: [[minX, minZ, maxX, maxZ]] }.
+// period null = the scene does not repeat sideways (the street). The lists may
+// fill in later (a model still loading): they are read on every query.
 export function setObstacles(o) {
-  OBSTACLES = o && o.list?.length ? o : null
+  OBSTACLES = o || null
 }
 // One step of walking from (x0, z0) to (x1, z1); ox/oz = character offsets
 // from still shots. Walking into a solid pushes the character off it and
 // around it: the step turns to follow the solid's edge (toward the side the
 // character was already off-centre to), so it keeps going and passes the
 // trunk instead of stopping. Only when boxed in (both ways blocked) does it stop.
+const WALL_STOP_COS = 0.8 // within ~37° of head-on
 function solidAt(x, z, ox, oz) {
   const o = OBSTACLES
   const P = o.period
-  const px = (((x + ox + o.offsetX) % P) + P) % P
+  const px = P ? (((x + ox + o.offsetX) % P) + P) % P : x + ox + o.offsetX
   const pz = z + oz
+  // boxes (building footprints): too close to the nearest point of the box
+  if (o.boxes)
+    for (const [x0, z0, x1, z1] of o.boxes) {
+      if (px < x0 - BODY_RADIUS || px > x1 + BODY_RADIUS || pz < z0 - BODY_RADIUS || pz > z1 + BODY_RADIUS) continue
+      const cx = Math.min(Math.max(px, x0), x1)
+      const cz = Math.min(Math.max(pz, z0), z1)
+      const dx = px - cx
+      const dz = pz - cz
+      const d2 = dx * dx + dz * dz
+      if (d2 >= BODY_RADIUS * BODY_RADIUS) continue
+      if (d2 > 1e-10) return { dx, dz, d: Math.sqrt(d2), R: BODY_RADIUS, wall: true, box: [x0, z0, x1, z1] }
+      // inside the box: out through the nearest side
+      const sides = [[px - x0, -1, 0], [x1 - px, 1, 0], [pz - z0, 0, -1], [z1 - pz, 0, 1]].sort((a, b) => a[0] - b[0])
+      const [e, nx, nz] = sides[0]
+      return { dx: nx * 1e-3, dz: nz * 1e-3, d: 1e-3, R: e + BODY_RADIUS + 1e-3, wall: true, box: [x0, z0, x1, z1] }
+    }
   for (const [sx, sz, sr] of o.list) {
     const R = sr + BODY_RADIUS
     const dz = pz - sz
     if (dz > R || dz < -R) continue
     let dx = px - sx
-    if (dx > P / 2) dx -= P // the tiles repeat sideways
-    else if (dx < -P / 2) dx += P
+    if (P && dx > P / 2) dx -= P // the tiles repeat sideways
+    else if (P && dx < -P / 2) dx += P
     const d2 = dx * dx + dz * dz
-    if (d2 < R * R) return { dx, dz, d: Math.sqrt(d2) || 1e-6, R }
+    if (d2 < R * R) return { dx, dz, d: Math.sqrt(d2) || 1e-6, R, center: [px - dx, pz - dz] }
   }
   return null
 }
@@ -100,6 +124,9 @@ function step(x0, z0, x1, z1, ox, oz) {
   const len = Math.hypot(mx, mz) || 1e-6
   const nx = hit.dx / hit.d // out of the solid
   const nz = hit.dz / hit.d
+  // a wall (building) met nearly head-on stops the walk, hands on it; sliding
+  // along a long wall would look like moonwalking. Trunks are steered around.
+  if (hit.wall && -(mx * nx + mz * nz) / len > WALL_STOP_COS) return [x0, z0]
   // along the edge, on the side the step already leans to (dead centre: go right)
   let tx = -nz
   let tz = nx
@@ -128,43 +155,141 @@ function pushOut(x, z, ox, oz) {
   return [x + hit.dx * k, z + hit.dz * k]
 }
 
-// Where the character has walked to by time t (scrolls the ground), per shot.
-// It is blocked by solid scenery: it keeps its stride but stops, or slides along
-// a trunk it hits at an angle.
-export function travelAt(shots, t) {
-  let x = 0
-  let z = 0
-  let start = 0
-  let ox = 0 // where still shots placed the character, carried on afterward
-  let oz = 0
-  for (let i = 0; i < shots.length; i++) {
-    if (shots[i].camera === 'still') {
-      ox += shots[i].start?.[0] || 0
-      oz += shots[i].start?.[1] || 0
+// ---------- walking with steering ----------
+// Where the character has walked to by time t (scrolls the ground), and which
+// way he is facing. Each shot's facing is where he WANTS to go. When something
+// solid is in the way he looks for the way round it: he turns toward the
+// nearest open direction (keeping to the same side, so he never dithers or
+// circles), walks that way facing where he walks, and turns back to the shot's
+// facing as soon as the way is clear. Only when every way is shut (a dead end)
+// does he stop, facing the wall. Standing still he turns to the shot's facing.
+//
+// Simulated in fixed steps from t = 0 and cached, so any t gives the same
+// answer (exact renders) and playing forward is cheap.
+const SIM_DT = 1 / 120
+const TURN_RATE = 5.5 // radians per second the body can turn
+const PROBE = 0.35 // how far ahead (units) he checks that a direction is open
+const DETOUR_STEP = Math.PI / 12 // tries directions 15°, 30°, … off the wanted one
+const DETOUR_MAX = Math.PI * 0.8 // up to 144°; past that it counts as a dead end
+const angleTo = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from))
+
+// Which way round an obstacle is shorter: +1 = to the character's left of
+// `want` (toward +angle), -1 = right. For a box: how far its corners reach
+// along each sideways direction; for a trunk: the side he is already off-centre to.
+function shorterSide(hit, px, pz, want, open) {
+  const cost = (sd) => {
+    const a = want + sd * Math.PI / 2
+    const tx = Math.sin(a)
+    const tz = Math.cos(a)
+    if (hit.box) {
+      const [x0, z0, x1, z1] = hit.box
+      return Math.max(...[[x0, z0], [x1, z0], [x0, z1], [x1, z1]].map(([cx, cz]) => (cx - px) * tx + (cz - pz) * tz))
     }
-    const len = Math.max(0.1, Number(shots[i].seconds) || 0)
-    const end = Math.min(t, start + len)
-    if (end <= start) break
-    const prev = i > 0 ? shots[i - 1] : shots[i]
-    const prevLen = Math.max(0.1, Number(prev.seconds) || 0)
-    const prevV = speedOf(prev.action, prevLen, prevLen) // how fast the last shot ended
-    const span = end - start
-    // Integrate the speed; in the blend window it ramps from the last shot's speed.
-    const steps = Math.max(1, Math.ceil(span * 120))
-    const dt = span / steps
-    const yaw = FACINGS[shots[i].facing] ?? 0
-    const sx = Math.sin(yaw)
-    const sz = Math.cos(yaw)
-    ;[x, z] = pushOut(x, z, ox, oz) // a still shot may have placed it inside a trunk
-    for (let k = 0; k < steps; k++) {
-      const u = (k + 0.5) * dt
-      const d = lerp(shots[i].cut ? speedOf(shots[i].action, u, len) : prevV, speedOf(shots[i].action, u, len), Math.min(1, u / BLEND)) * dt
-      if (d === 0) continue
-      ;[x, z] = step(x, z, x + sx * d, z + sz * d, ox, oz)
-    }
-    start += len
+    if (hit.center) return (hit.center[0] - px) * tx + (hit.center[1] - pz) * tz
+    return 0
   }
-  return { x, z }
+  const l = cost(1)
+  const r = cost(-1)
+  // a side that is shut right away is not a way round
+  const lOpen = [1, 2, 3, 4, 5, 6].some((k) => open(want + (k * Math.PI) / 12))
+  const rOpen = [1, 2, 3, 4, 5, 6].some((k) => open(want - (k * Math.PI) / 12))
+  if (lOpen !== rOpen) return lOpen ? 1 : -1
+  return l <= r ? 1 : -1
+}
+
+let SIM = null
+function simKey(shots) {
+  const o = OBSTACLES
+  return JSON.stringify([
+    shots.map((s) => [s.action, s.seconds, s.facing, s.camera, s.start, s.cut, s.card]),
+    o ? [o.list?.length, o.boxes?.length, o.period] : null,
+  ])
+}
+function simulate(shots, n) {
+  const key = simKey(shots)
+  if (!SIM || SIM.key !== key || SIM.obstacles !== OBSTACLES) {
+    // shot boundaries in steps, and where still shots move the character
+    const lens = shots.map(lenOf)
+    SIM = { key, obstacles: OBSTACLES, lens, X: [0], Z: [0], H: [FACINGS[shots[0]?.facing] ?? 0], side: 0, ox: 0, oz: 0, shot: -1, len: 1 }
+  }
+  const S = SIM
+  while (S.X.length <= n + 1) {
+    const k = S.X.length - 1 // simulate step k → k+1
+    const tm = (k + 0.5) * SIM_DT
+    // which shot this step is in
+    let i = 0
+    let start = 0
+    while (i < shots.length - 1 && tm >= start + S.lens[i]) start += S.lens[i++]
+    let x = S.X[k]
+    let z = S.Z[k]
+    let h = S.H[k]
+    const shot = shots[i]
+    const want = FACINGS[shot.facing] ?? 0
+    if (i !== S.shot) {
+      // a new shot: a still shot places the character; a cut snaps the facing
+      for (let j = S.shot + 1; j <= i; j++)
+        if (shots[j].camera === 'still') {
+          S.ox += shots[j].start?.[0] || 0
+          S.oz += shots[j].start?.[1] || 0
+        }
+      if (shot.cut || (i > 0 && shots[i - 1].card)) h = want
+      S.shot = i
+      ;[x, z] = pushOut(x, z, S.ox, S.oz)
+    }
+    const len = S.lens[i]
+    const u = tm - start
+    const prev = i > 0 ? shots[i - 1] : shot
+    const prevV = speedOf(prev.action, S.lens[Math.max(0, i - 1)], S.lens[Math.max(0, i - 1)])
+    const d = lerp(shot.cut ? speedOf(shot.action, u, len) : prevV, speedOf(shot.action, u, len), Math.min(1, u / BLEND)) * SIM_DT
+    let target = want
+    if (d > 0 && OBSTACLES) {
+      const at = (a) => solidAt(x + Math.sin(a) * PROBE, z + Math.cos(a) * PROBE, S.ox, S.oz)
+      const open = (a) => !at(a)
+      const ahead = at(want)
+      if (!ahead) S.side = 0
+      else {
+        // which way round: first time, the side where the thing in the way ends
+        // sooner; after that, keep to it (switching sides is what makes a
+        // character dither or go round and round)
+        if (!S.side) S.side = shorterSide(ahead, x + S.ox, z + S.oz, want, open)
+        target = null
+        for (let a = DETOUR_STEP; a <= DETOUR_MAX + 1e-6; a += DETOUR_STEP)
+          if (open(want + S.side * a)) {
+            target = want + S.side * a
+            break
+          }
+        if (target == null) target = want // dead end: face the wall and push
+      }
+    }
+    // turn the body toward where it is heading, at a limited speed
+    const turn = angleTo(h, target)
+    const maxTurn = TURN_RATE * SIM_DT
+    h += Math.max(-maxTurn, Math.min(maxTurn, turn))
+    if (d > 0) {
+      // walk the way the body points once it is roughly turned; a hard turn first slows down
+      const along = Math.max(0, Math.cos(turn))
+      const dd = d * along
+      if (dd > 0) [x, z] = step(x, z, x + Math.sin(h) * dd, z + Math.cos(h) * dd, S.ox, S.oz)
+    }
+    S.X.push(x)
+    S.Z.push(z)
+    S.H.push(h)
+  }
+  return S
+}
+
+// { x, z } travelled by time t, and heading: the way the body faces (radians).
+export function travelAt(shots, t) {
+  if (!shots.length) return { x: 0, z: 0, heading: 0 }
+  const f = Math.max(0, t) / SIM_DT
+  const n = Math.floor(f)
+  const S = simulate(shots, n)
+  const w = f - n
+  return {
+    x: lerp(S.X[n], S.X[n + 1], w),
+    z: lerp(S.Z[n], S.Z[n + 1], w),
+    heading: S.H[n] + angleTo(S.H[n], S.H[n + 1]) * w,
+  }
 }
 
 // ---------- shot-local actions (jump, slide, flips) ----------
@@ -581,7 +706,7 @@ export function evaluate(shots, t) {
   const b = poseFor(at.shot.action, t, at.shot.talk, at.local, lenOf(at.shot))
   const pose = {}
   for (const k in ZERO) pose[k] = lerp(a[k], b[k], at.w)
-  pose.yaw = lerpAngle(FACINGS[at.prev.facing] ?? 0, FACINGS[at.shot.facing] ?? 0, at.w)
+  pose.yaw = travelAt(shots, t).heading // the shot's facing, or the way round something in the way
   const f = face(at, t)
   const hands = f.expr.hands
   if (hands > 0.001) for (const k in HANDS_ON_FACE) pose[k] = lerp(pose[k], HANDS_ON_FACE[k], hands)
@@ -604,16 +729,23 @@ export function evaluate(shots, t) {
     for (const k in PUSH) pose[k] = lerp(pose[k], PUSH[k], stop)
     pose.armStretch = lerp(pose.armStretch, 1.45, stop)
   }
+  // how much the character is walking / running (blended over the cut): the POV sway uses it
+  const gaitOf = (shot) => ({ walk: shot.action === 'walk' ? 1 : 0, run: shot.action === 'run' ? 1 : 0 })
+  const g0 = gaitOf(at.prev)
+  const g1 = gaitOf(at.shot)
+  const gait = { walk: lerp(g0.walk, g1.walk, at.w) * (1 - stop), run: lerp(g0.run, g1.run, at.w) * (1 - stop) }
   return {
     pose,
     face: f,
+    gait,
     camera: {
       from: at.prev.camera || 'full',
       to: at.shot.camera || 'full',
       w: at.w,
       // moves run over each shot: u = 0 at its start … 1 at its end; the last shot is held at its end
-      moveFrom: at.index > 0 ? at.prev.move || 'none' : 'none',
-      moveTo: at.shot.move || 'none',
+      // POV looks through the eyes: no camera effect on it
+      moveFrom: at.index > 0 ? moveOf(at.prev) : 'none',
+      moveTo: moveOf(at.shot),
       u: clamp01(at.local / Math.max(0.1, Number(at.shot.seconds) || 0)),
       sec: at.local, // seconds into the shot (rotate 360 turns at a fixed speed)
       // still cameras: their placed view (or none yet) and character start

@@ -401,11 +401,22 @@ export class LivePlayer {
     this.src = null
     this.startedAt = 0
     this.offset = 0
+    this.out = null
+    this.muted = false
   }
   ensure() {
-    if (!this.ctx) this.ctx = new AudioContext({ sampleRate: RATE })
+    if (!this.ctx) {
+      this.ctx = new AudioContext({ sampleRate: RATE })
+      this.out = this.ctx.createGain()
+      this.out.gain.value = this.muted ? 0 : 1
+      this.out.connect(this.ctx.destination)
+    }
     if (this.ctx.state === 'suspended') this.ctx.resume()
     return this.ctx
+  }
+  setMuted(muted) {
+    this.muted = muted
+    if (this.out) this.out.gain.value = muted ? 0 : 1
   }
   setBuffer(buffer) {
     this.buffer = buffer
@@ -429,7 +440,7 @@ export class LivePlayer {
     if (t >= this.buffer.duration - 0.05) return
     const s = this.ctx.createBufferSource()
     s.buffer = this.buffer
-    s.connect(this.ctx.destination)
+    s.connect(this.out)
     s.start(now, t)
     this.src = s
     this.startedAt = now

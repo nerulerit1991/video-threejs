@@ -8,3 +8,7 @@ local3d/weights/
 local3d/triposr/.git/
 __pycache__/
 renders/
+
+# Sketchfab Standard licence: usable in renders, the file itself must not be redistributed
+public/scenes/
+reference/street_city_buildings_8.glb

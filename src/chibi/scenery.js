@@ -10,7 +10,7 @@ import { createNightGround, barkTextures, leafTextures } from './ground.js'
 
 const PERIOD = 44 // width of one tile of scenery (world units); tiles repeat sideways
 
-function rng(seed) {
+export function rng(seed) {
   let s = seed
   return () => ((s = (s * 16807) % 2147483647) / 2147483647)
 }
@@ -73,7 +73,7 @@ function drawLeaf(g, x, y, ang, len, wid, v, midrib = true) {
 
 // Broadleaf (mango) foliage card: twigs crowded with lance-shaped leaves on a
 // transparent background. Greyscale-ish; vertex colours tint it per tree.
-function foliageCardTexture() {
+export function foliageCardTexture() {
   return canvasTex(512, 512, (g, w, h) => {
     g.clearRect(0, 0, w, h)
     const r = rng(31)
@@ -230,7 +230,7 @@ function thatchTexture() {
   return t
 }
 
-function glowTexture(inner = 'rgba(255,255,255,1)') {
+export function glowTexture(inner = 'rgba(255,255,255,1)') {
   return canvasTex(128, 128, (g, w) => {
     const grad = g.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2)
     grad.addColorStop(0, inner)
@@ -666,7 +666,7 @@ function branch(start, dir, len, r0, depth, r, out, tips) {
   }
 }
 
-function mangoTree(x, z, s, r, out) {
+export function mangoTree(x, z, s, r, out) {
   const trunkH = (1.4 + r() * 0.5) * s
   const top = V(x + (r() - 0.5) * 0.3, trunkH, z + (r() - 0.5) * 0.3)
   out.bark.push(prep(tube([V(x, 0, z), V(x + (top.x - x) * 0.3, trunkH * 0.5, z + (top.z - z) * 0.3), top], 10, 10,
@@ -814,7 +814,7 @@ function bahayKubo(x, z, rotY, mats) {
 // ---------- the scene ----------
 // Foliage cards are lit by the rounded normals they were built with on both
 // sides, instead of three.js flipping the normal for the back face.
-function keepNormals(m) {
+export function keepNormals(m) {
   m.onBeforeCompile = (sh) => {
     sh.fragmentShader = sh.fragmentShader.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')
   }

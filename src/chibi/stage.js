@@ -8,12 +8,31 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { BokehDOFPass } from './bokeh.js'
 import { GradePass } from './grade.js'
 import { createCharacter, setOutline } from './character.js'
-import { applyPose, evaluate, setObstacles } from './animate.js'
+import { applyPose, evaluate, setObstacles, STRIDE } from './animate.js'
 import { createFilipinoNight, nightSkyTexture } from './scenery.js'
+import { createSchool, daySkyTexture, SCHOOL_LIGHT } from './school.js'
+import { createStreet, STREET_LIGHT } from './street.js'
 
-// Studio backdrops: [top of the sky, horizon, floor]
+// Full 3D scenes (built on first use): the scene, its sky and its light.
+const NIGHT_LIGHT = {
+  hemi: ['#5b74b8', '#1f2e24', 1.1], key: ['#c8d6ff', 1.9], fill: ['#ffb070', 0.55], rim: ['#dfe8ff', 2.4, [4, 7, -8]],
+  env: 0.25, fog: ['#1b2a4c', 14, 58],
+}
+const SCENES = {
+  'filipino night': { create: createFilipinoNight, sky: nightSkyTexture, light: NIGHT_LIGHT },
+  'school classroom': { create: () => createSchool('classroom'), sky: daySkyTexture, light: SCHOOL_LIGHT.classroom },
+  'school corridor': { create: () => createSchool('corridor'), sky: daySkyTexture, light: SCHOOL_LIGHT.corridor },
+  'school campus': { create: () => createSchool('campus'), sky: daySkyTexture, light: SCHOOL_LIGHT.campus },
+  street: { create: createStreet, sky: daySkyTexture, light: STREET_LIGHT },
+}
+
+// Studio backdrops: [top of the sky, horizon, floor]; null = a full scene (SCENES)
 export const BACKDROPS = {
-  'filipino night': null, // a full scene (see scenery.js), not just colors
+  'filipino night': null,
+  'school classroom': null,
+  'school corridor': null,
+  'school campus': null,
+  street: null,
   coral: ['#d9634f', '#ec8a72', '#e57a63'],
   peach: ['#f3c9ad', '#f8dcc8', '#f2d0b7'],
   mint: ['#7fcfb5', '#bfe8d8', '#a9dfca'],
@@ -127,37 +146,43 @@ export function createStage(canvasParent) {
   const dayHemiGround = hemi.groundColor.clone()
 
   let skyTex = null
-  let night = null
+  let farWanted = 100 // how far the camera sees (the street city is big)
+  const built = {} // scenes made so far, by backdrop name
+  let scenery = null // the one showing, if any
   function setBackdrop(name) {
     skyTex?.dispose()
-    if (name === 'filipino night') {
-      if (!night) {
-        night = createFilipinoNight()
-        scene.add(night.group)
+    for (const s of Object.values(built)) s.group.visible = false
+    const spec = SCENES[name]
+    if (spec) {
+      if (!built[name]) {
+        built[name] = spec.create()
+        scene.add(built[name].group)
       }
-      night.group.visible = true
-      setObstacles(night.obstacles) // its trunks and hut are solid
-      ground.visible = false // the night scene has its own textured ground
-      skyTex = nightSkyTexture()
+      scenery = built[name]
+      scenery.group.visible = true
+      setObstacles(scenery.obstacles) // its walls, desks, trunks are solid
+      ground.visible = false // each scene has its own ground
+      skyTex = spec.sky()
       scene.background = skyTex
-      floorMat.color.set('#33503a') // grass
-      scene.fog = new THREE.Fog('#1b2a4c', 14, 58)
-      // moonlight: cool key from the front-right, strong cool rim from the moon behind,
-      // warm low fill from the lamp-lit huts
-      hemi.color.set('#5b74b8')
-      hemi.groundColor.set('#1f2e24')
-      hemi.intensity = 1.1
-      key.color.set('#c8d6ff')
-      key.intensity = 1.9
-      fill.color.set('#ffb070')
-      fill.intensity = 0.55
-      rim.color.set('#dfe8ff')
-      rim.intensity = 2.4
-      rim.position.set(4, 7, -8)
-      scene.environmentIntensity = 0.25
+      const L = spec.light
+      hemi.color.set(L.hemi[0])
+      hemi.groundColor.set(L.hemi[1])
+      hemi.intensity = L.hemi[2]
+      key.color.set(L.key[0])
+      key.intensity = L.key[1]
+      fill.color.set(L.fill[0])
+      fill.intensity = L.fill[1]
+      fill.position.copy(dayLight[2].pos)
+      rim.color.set(L.rim[0])
+      rim.intensity = L.rim[1]
+      rim.position.set(...L.rim[2])
+      scene.environmentIntensity = L.env
+      scene.fog = new THREE.Fog(...L.fog)
+      farWanted = L.far || 100
       return
     }
-    if (night) night.group.visible = false
+    farWanted = 100
+    scenery = null
     setObstacles(null)
     ground.visible = true
     for (const d of dayLight) {
@@ -201,7 +226,7 @@ export function createStage(canvasParent) {
     scene.environmentIntensity = lightBase.get('env') * k
     scene.backgroundIntensity = 0.15 + 0.85 * k
     scene.fog.color.copy(lightBase.get('fog')).multiplyScalar(0.2 + 0.8 * k)
-    night?.setDarkness(k)
+    scenery?.setDarkness(k)
   }
 
   let chibi = createCharacter()
@@ -393,33 +418,48 @@ export function createStage(canvasParent) {
     }
   }
   const _p = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
+  let povBlend = 0 // 1 while the shot camera looks through the eyes
 
-  // POV: just in front of the eyes, looking the way the body faces. It is kept
-  // steady like a stabilised camera: the head's turns and nods are left out
-  // (they swing the whole view), and only a little of the head's running
-  // sway (POV_SWAY) and step bounce (POV_BOB) is kept, so moving still feels
-  // like moving without the shake.
-  const POV_BOB = 0.12
-  const POV_SWAY = 0.15
-  const _root = new THREE.Vector3()
+  // POV: just in front of the eyes, looking the way the body faces. It does not
+  // follow the head's own bounce (a quick jolt on every footfall); instead it
+  // sways slowly on a diagonal, the way a running head moves: up and to the
+  // right, down through the middle, up and to the left. One full side-to-side
+  // swing takes two strides, so it rises and dips at a quarter of the footfall
+  // rate (POV_RATE) and the view rocks gently instead of jolting.
+  // A slight tilt rides with the swing. Walking sways less than running.
+  // Pure function of t (renders are exact). POV has no camera effects, drift or blur.
+  const POV_SWAY = { walk: [0.035, 0.018, 0.006], run: [0.07, 0.04, 0.012] } // [side, up, tilt in radians]
+  const POV_RATE = 1 // swing speed: 2 = one swing per stride (as fast as the body), 1 = half that
   const HEAD_REST_Y = 1.6 // the head joint's height standing still
   const povPos = new THREE.Vector3()
   const povTarget = new THREE.Vector3()
+  let povRoll = 0
   const _q = new THREE.Quaternion()
-  const _head = new THREE.Vector3()
-  function updatePov(yaw) {
-    const head = chibi.joints.head
-    head.updateWorldMatrix(true, false)
-    head.getWorldPosition(_head)
+  const _root = new THREE.Vector3()
+  const _povSide = new THREE.Vector3()
+  function updatePov(yaw, t, gait) {
     chibi.joints.root.getWorldPosition(_root)
     _q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, yaw)
-    povPos.set(
-      _root.x + (_head.x - _root.x) * POV_SWAY,
-      HEAD_REST_Y + (_head.y - HEAD_REST_Y) * POV_BOB,
-      _root.z + (_head.z - _root.z) * POV_SWAY,
-    )
+    let side = 0
+    let up = 0
+    povRoll = 0
+    for (const kind of ['walk', 'run']) {
+      const w = gait?.[kind] || 0
+      if (w < 0.001) continue
+      const [a, b, r] = POV_SWAY[kind]
+      const ph = t * STRIDE[kind] * Math.PI * POV_RATE // slower than the feet: the view rocks, not jolts
+      const s = Math.sin(ph)
+      side += w * a * s
+      up += w * b * (s * s - 0.5) // highest out at each side, lowest passing the middle
+      povRoll += w * r * s
+    }
+    _povSide.set(1, 0, 0).applyQuaternion(_q)
+    povPos.set(_root.x, HEAD_REST_Y + up, _root.z)
     povPos.add(new THREE.Vector3(0, 0.72, 1.12).applyQuaternion(_q)) // eye height, past the face
+    povPos.addScaledVector(_povSide, side)
     povTarget.copy(povPos).add(new THREE.Vector3(0, -0.4, 8).applyQuaternion(_q))
+    povTarget.addScaledVector(_povSide, side * 0.5) // the gaze swings a little with the head
+    povTarget.y += up * 0.5
   }
 
   // Handheld shake: a few smooth wobbles at unrelated speeds, so it never repeats
@@ -443,7 +483,7 @@ export function createStage(canvasParent) {
     const mod = (v) => ((v % TILE) + TILE) % TILE
     ground.position.x = -mod(state.travel.x)
     ground.position.z = -mod(state.travel.z)
-    night?.update(state.travel, t)
+    scenery?.update(state.travel, t)
     applyLight(state.light)
     grade.setWeights(state.grade)
 
@@ -451,9 +491,10 @@ export function createStage(canvasParent) {
       if (controls.enabled) controls.update()
     } else if (moveCamera) {
       const c = state.camera
-      if (c.from === 'pov' || c.to === 'pov') updatePov(state.pose.yaw)
+      if (c.from === 'pov' || c.to === 'pov') updatePov(state.pose.yaw, t, state.gait)
       // looking out through the eyes, the character's own hat brim would cover the view
       const inPov = c.w < 0.5 ? c.from === 'pov' : c.to === 'pov'
+      povBlend = THREE.MathUtils.lerp(c.from === 'pov' ? 1 : 0, c.to === 'pov' ? 1 : 0, c.w)
       chibi.root.traverse((o) => {
         if (o.name === 'hat') o.visible = !inPov
       })
@@ -490,8 +531,7 @@ export function createStage(canvasParent) {
       // shaky: handheld wobble of the position and, more, of where it points
       const shaky = THREE.MathUtils.lerp(c.moveFrom === 'shaky' ? 1 : 0, c.moveTo === 'shaky' ? 1 : 0, c.w)
       if (shaky > 0) {
-        const povSoft = THREE.MathUtils.lerp(c.from === 'pov' ? 0.25 : 1, c.to === 'pov' ? 0.25 : 1, c.w) // only mild in pov
-        const k = shaky * povSoft * 0.07 * Math.max(1, camPos.distanceTo(camTarget) / 8) // a bit more when far away
+        const k = shaky * 0.07 * Math.max(1, camPos.distanceTo(camTarget) / 8) // a bit more when far away
         camPos.x += shake(t, 1) * k
         camPos.y += shake(t, 2) * k * 0.7
         camTarget.x += shake(t, 3) * k * 2
@@ -499,6 +539,7 @@ export function createStage(canvasParent) {
       }
       camera.position.copy(camPos)
       camera.lookAt(camTarget)
+      if (povBlend > 0) camera.rotateZ(povRoll * povBlend) // the head's tilt with each swing
     }
     // keep the character sharp: in still shots it is not where the camera looks
     focusPoint.copy(st.still ? charPos : camTarget)
@@ -516,8 +557,13 @@ export function createStage(canvasParent) {
   }
 
   function render() {
+    if (camera.far !== farWanted) {
+      camera.far = farWanted
+      camera.updateProjectionMatrix()
+    }
     gtao.enabled = useAO
-    dof.enabled = dofStrength > 0
+    const shotPov = povBlend > 0.5 && !controls.enabled && !placing
+    dof.enabled = dofStrength > 0 && !shotPov // POV sees the way eyes do: no background blur
     if (!useAO && !dof.enabled && !grade.enabled) {
       renderer.render(scene, camera)
       return
@@ -545,7 +591,7 @@ export function createStage(canvasParent) {
     renderer.domElement.removeEventListener('pointercancel', onPlaceUp)
     window.removeEventListener('keydown', onPlaceKey)
     chibi.dispose()
-    night?.dispose()
+    for (const s of Object.values(built)) s.dispose()
     dof.dispose()
     grade.dispose()
     composer.dispose()
@@ -555,7 +601,13 @@ export function createStage(canvasParent) {
     renderer.domElement.remove()
   }
 
+  // Resolves once the current backdrop is fully loaded (the street is a model file).
+  function backdropReady() {
+    return scenery?.ready || Promise.resolve()
+  }
+
   const api = {
+    backdropReady,
     renderer, scene, camera, chibi, controls,
     setTime, setSize, render, dispose, setOutline, setFreeCamera, setCharacter, setBackdrop, setAO, setDOF,
     startPlacing, stopPlacing, setPlaceMode, setPlaceStart,
