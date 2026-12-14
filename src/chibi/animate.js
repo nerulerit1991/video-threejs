@@ -63,14 +63,17 @@ export function locate(shots, t) {
 // The backdrop's solid footprints (trunks, clumps, huts): circles the character
 // cannot walk through. Set by the stage for the current backdrop; null = open ground.
 let OBSTACLES = null
-const BODY_RADIUS = 0.5 // how close the character's middle gets to a trunk
+// how close the character's middle gets to a trunk: the big head sticks out
+// about this far, so stopping here keeps it (and the push) clear of the bark
+const BODY_RADIUS = 0.95
 export function setObstacles(o) {
   OBSTACLES = o && o.list?.length ? o : null
 }
 // One step of walking from (x0, z0) to (x1, z1); ox/oz = character offsets
-// from still shots. Walking into a solid nearly head-on stops the step (blocked);
-// hitting it at a glancing angle slides along it. Returns the new travel.
-const BLOCK_COS = 0.57 // within ~55° of head-on: blocked
+// from still shots. Walking into a solid pushes the character off it and
+// around it: the step turns to follow the solid's edge (toward the side the
+// character was already off-centre to), so it keeps going and passes the
+// trunk instead of stopping. Only when boxed in (both ways blocked) does it stop.
 function solidAt(x, z, ox, oz) {
   const o = OBSTACLES
   const P = o.period
@@ -97,12 +100,24 @@ function step(x0, z0, x1, z1, ox, oz) {
   const len = Math.hypot(mx, mz) || 1e-6
   const nx = hit.dx / hit.d // out of the solid
   const nz = hit.dz / hit.d
-  if (-(mx * nx + mz * nz) / len > BLOCK_COS) return [x0, z0] // head-on: blocked
-  // glancing: keep only the part of the step along the trunk's edge
-  const along = mx * -nz + mz * nx
-  const sx = x0 + -nz * along
-  const sz = z0 + nx * along
-  return solidAt(sx, sz, ox, oz) ? [x0, z0] : [sx, sz]
+  // along the edge, on the side the step already leans to (dead centre: go right)
+  let tx = -nz
+  let tz = nx
+  if (mx * tx + mz * tz < 0) {
+    tx = -tx
+    tz = -tz
+  }
+  for (const [ax, az] of [[tx, tz], [-tx, -tz]]) {
+    // a full step along the edge, then back out to just touching it
+    const ex = x0 + ax * len
+    const ez = z0 + az * len
+    const h = solidAt(ex, ez, ox, oz)
+    const k = h ? (h.R - h.d) / h.d + 1e-4 : 0
+    const px = ex + (h ? h.dx * k : 0)
+    const pz = ez + (h ? h.dz * k : 0)
+    if (!solidAt(px, pz, ox, oz)) return [px, pz]
+  }
+  return [x0, z0] // boxed in
 }
 // A still shot may place the character inside a solid: push it out.
 function pushOut(x, z, ox, oz) {
@@ -370,6 +385,40 @@ const ZERO = {
 // short to reach its big head, so they stretch while the hands are up, a
 // cartoon convention; the angles were solved against the rig so the palms land
 // on the lower cheeks. The head holds still so the hands stay put.
+// Meeting something solid. While steering around a trunk the hand on its side
+// reaches out and pushes off it (PUSH_OFF, mirrored for the left), the body
+// leaning away. Boxed in and stopped: both hands on it (PUSH), legs stepping smaller.
+const PUSH_OFF_R = { shoulderRX: -1.05, shoulderRY: -0.25, shoulderRZ: -1.05, elbowRX: -0.25, elbowRZ: 0, spineZ: 0.1, headZ: 0.06 }
+const PUSH = {
+  shoulderLX: -1.5, shoulderLY: 0.1, shoulderLZ: 0.3, elbowLX: -0.3, elbowLZ: 0,
+  shoulderRX: -1.5, shoulderRY: -0.1, shoulderRZ: -0.3, elbowRX: -0.3, elbowRZ: 0,
+  spineX: 0.12, headX: -0.22, neckX: -0.05,
+}
+const PUSH_LEGS = 0.45 // how much of the stride stays while stopped and pushing
+const PUSH_WINDOW = 0.5 // seconds looked back (also about how long the push blends in)
+
+// How the last moment of walking differed from straight ahead:
+//   side: -1 … 1, turned aside by a solid (+ = went left, so the solid is on the right)
+//   stopped: 0 … 1, how much less ground was covered than the action asked for
+function contact(shots, t, at, yaw) {
+  const none = { side: 0, stopped: 0 }
+  if (!OBSTACLES) return none
+  const v = speedOf(at.shot.action, at.local, lenOf(at.shot))
+  if (v < 0.3) return none
+  const w = Math.min(PUSH_WINDOW, t)
+  if (w < 0.05) return none
+  const a = travelAt(shots, t - w)
+  const b = travelAt(shots, t)
+  const dx = b.x - a.x
+  const dz = b.z - a.z
+  const want = v * w
+  const leftward = dx * Math.cos(yaw) - dz * Math.sin(yaw) // the character's left is its +x
+  return {
+    side: Math.max(-1, Math.min(1, (leftward / want) * 2.2)),
+    stopped: clamp01(1 - Math.hypot(dx, dz) / want),
+  }
+}
+
 const HANDS_ON_FACE = {
   shoulderLX: -1.677, shoulderLY: 0.087, shoulderLZ: -0.153, elbowLX: -0.637, elbowLZ: 0.106,
   shoulderRX: -1.677, shoulderRY: -0.087, shoulderRZ: 0.153, elbowRX: -0.637, elbowRZ: -0.106,
@@ -536,6 +585,25 @@ export function evaluate(shots, t) {
   const f = face(at, t)
   const hands = f.expr.hands
   if (hands > 0.001) for (const k in HANDS_ON_FACE) pose[k] = lerp(pose[k], HANDS_ON_FACE[k], hands)
+  const c = contact(shots, t, at, pose.yaw)
+  const free = 1 - hands // the hands-on-face pose wins
+  const off = smooth(Math.abs(c.side)) * free * (1 - c.stopped)
+  if (off > 0.001) {
+    // push off with the hand on the solid's side: went left = solid on the right
+    const onRight = c.side > 0
+    for (const k in PUSH_OFF_R) {
+      const key = onRight ? k : k.replace('R', 'L')
+      const mirror = !onRight && /Y$|Z$/.test(k) ? -1 : 1 // left arm: out and twist the other way
+      pose[key] = lerp(pose[key], PUSH_OFF_R[k] * mirror, off)
+    }
+    pose.armStretch = lerp(pose.armStretch, 1.35, off)
+  }
+  const stop = smooth(c.stopped) * free
+  if (stop > 0.001) {
+    for (const k of ['hipLX', 'kneeLX', 'ankleLX', 'hipRX', 'kneeRX', 'ankleRX', 'rootY']) pose[k] *= lerp(1, PUSH_LEGS, stop)
+    for (const k in PUSH) pose[k] = lerp(pose[k], PUSH[k], stop)
+    pose.armStretch = lerp(pose.armStretch, 1.45, stop)
+  }
   return {
     pose,
     face: f,

@@ -395,10 +395,13 @@ export function createStage(canvasParent) {
   const _p = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
 
   // POV: just in front of the eyes, looking the way the body faces. It is kept
-  // steady like a stabilised camera: the head's small turns and nods are left
-  // out (they swing the whole view), and only POV_BOB of the up-down step bob
-  // is kept, so walking and running still feel like moving.
-  const POV_BOB = 0.3
+  // steady like a stabilised camera: the head's turns and nods are left out
+  // (they swing the whole view), and only a little of the head's running
+  // sway (POV_SWAY) and step bounce (POV_BOB) is kept, so moving still feels
+  // like moving without the shake.
+  const POV_BOB = 0.12
+  const POV_SWAY = 0.15
+  const _root = new THREE.Vector3()
   const HEAD_REST_Y = 1.6 // the head joint's height standing still
   const povPos = new THREE.Vector3()
   const povTarget = new THREE.Vector3()
@@ -408,8 +411,13 @@ export function createStage(canvasParent) {
     const head = chibi.joints.head
     head.updateWorldMatrix(true, false)
     head.getWorldPosition(_head)
+    chibi.joints.root.getWorldPosition(_root)
     _q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, yaw)
-    povPos.set(_head.x, HEAD_REST_Y + (_head.y - HEAD_REST_Y) * POV_BOB, _head.z)
+    povPos.set(
+      _root.x + (_head.x - _root.x) * POV_SWAY,
+      HEAD_REST_Y + (_head.y - HEAD_REST_Y) * POV_BOB,
+      _root.z + (_head.z - _root.z) * POV_SWAY,
+    )
     povPos.add(new THREE.Vector3(0, 0.72, 1.12).applyQuaternion(_q)) // eye height, past the face
     povTarget.copy(povPos).add(new THREE.Vector3(0, -0.4, 8).applyQuaternion(_q))
   }
