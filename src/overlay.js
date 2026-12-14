@@ -8,14 +8,51 @@ import { LINE_DELAY } from './audio/narration.js'
 export const DEFAULT_NAME = 'Kiko'
 
 // The line as it is spoken and subtitled. When the character himself speaks
-// (talk), the narrator ends it with who said it: "Where am I? Kiko said."
-export function spokenLine(shot, lang, name = DEFAULT_NAME) {
+// (talk), the narrator says who said it, the way a storyteller would, without
+// repeating it every time:
+//  - his first line, or the first after a while (a text card, or 3+ shots
+//    since he last spoke): by name, "Where am I? Kiko asked."
+//  - a line soon after narration: "he said" / "she said" (Tagalog "sabi niya")
+//  - a line straight after another of his lines: no tag (it is clearly him)
+// A question is "asked" ("tanong"), anything else "said" ("sabi").
+const GAP = 3 // shots without him speaking before his name is said again
+
+function hasText(shot, lang) {
+  return !shot?.card && String(shot?.narration?.[lang] || '').trim() !== ''
+}
+
+/** The tag for shot i, '' for none. gender: 'male' | 'female'. */
+export function saidTag(shots, i, lang, { name = DEFAULT_NAME, gender = 'male' } = {}) {
+  const shot = shots[i]
+  if (!shot?.talk || !hasText(shot, lang)) return ''
+  // his last line before this one, and whether a card came in between
+  let prev = -1
+  let card = false
+  for (let j = i - 1; j >= 0; j--) {
+    if (shots[j].card) card = true
+    if (shots[j].talk && hasText(shots[j], lang)) {
+      prev = j
+      break
+    }
+  }
+  if (prev === i - 1) return '' // he is still talking
+  const who = String(name || DEFAULT_NAME).trim() || DEFAULT_NAME
+  const byName = prev < 0 || card || i - prev > GAP
+  const asked = /\?["'”’]*$/.test(String(shot.narration[lang]).trim())
+  if (lang === 'tl') return `${asked ? 'tanong' : 'sabi'} ${byName ? `ni ${who}` : 'niya'}`
+  return `${byName ? who : gender === 'female' ? 'she' : 'he'} ${asked ? 'asked' : 'said'}`
+}
+
+export function spokenLine(shots, i, lang, opts = {}) {
+  const shot = shots[i]
   if (shot?.card) return '' // a text card is read, not heard
   const text = String(shot?.narration?.[lang] || '').trim()
   if (!text || !shot.talk) return text
-  const who = String(name || DEFAULT_NAME).trim() || DEFAULT_NAME
-  const tag = lang === 'tl' ? `sabi ni ${who}` : `${who} said`
-  if (text.toLowerCase().endsWith(tag.toLowerCase()) || text.toLowerCase().endsWith(tag.toLowerCase() + '.')) return text
+  const tag = saidTag(shots, i, lang, opts)
+  if (!tag) return text
+  // already written into the line by hand: leave it
+  const tail = text.toLowerCase().replace(/[.!?…]+$/, '')
+  if (/\b(said|asked|sabi|tanong)\b[^.!?]{0,20}$/.test(tail)) return text
   const join = /[.!?…"'”]$/.test(text) ? ' ' : ', '
   return `${text}${join}${tag}.`
 }
@@ -47,7 +84,7 @@ const FONT = '"Segoe UI", "Helvetica Neue", Arial, sans-serif'
  * Draws the overlay for time t onto a 2D context of size w x h.
  * Returns true when the frame is a text card (fully covers the picture).
  */
-export function drawOverlay(g, w, h, shots, t, { lang = 'tl', subtitles = true, name = DEFAULT_NAME, captions = null, lift = 0 } = {}) {
+export function drawOverlay(g, w, h, shots, t, { lang = 'tl', subtitles = true, name = DEFAULT_NAME, gender = 'male', captions = null, lift = 0 } = {}) {
   if (!shots?.length) return false
   const at = locate(shots, t)
   const shot = at.shot
@@ -81,7 +118,7 @@ export function drawOverlay(g, w, h, shots, t, { lang = 'tl', subtitles = true, 
     a = Math.min(1, (t - c.t0) / 0.12 + 0.35)
   } else {
     // no voice (narrator off, or still loading): the shot's line for the whole shot
-    line = spokenLine(shot, lang, name)
+    line = spokenLine(shots, at.index, lang, { name, gender })
     if (!line || at.local < LINE_DELAY) return false
     a = Math.min(1, (at.local - LINE_DELAY) / 0.2)
   }

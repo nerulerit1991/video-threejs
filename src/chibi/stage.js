@@ -11,7 +11,8 @@ import { createCharacter, setOutline } from './character.js'
 import { applyPose, evaluate, setObstacles, STRIDE } from './animate.js'
 import { createFilipinoNight, nightSkyTexture } from './scenery.js'
 import { createSchool, daySkyTexture, SCHOOL_LIGHT } from './school.js'
-import { createStreet, STREET_LIGHT } from './street.js'
+import { STREET_LIGHT } from './street.js'
+import { createSunCity, createNeighbourhood, createStreetCity, SUN_CITY_LIGHT, NEIGHBOURHOOD_LIGHT } from './modelCity.js'
 
 // Full 3D scenes (built on first use): the scene, its sky and its light.
 const NIGHT_LIGHT = {
@@ -23,7 +24,9 @@ const SCENES = {
   'school classroom': { create: () => createSchool('classroom'), sky: daySkyTexture, light: SCHOOL_LIGHT.classroom },
   'school corridor': { create: () => createSchool('corridor'), sky: daySkyTexture, light: SCHOOL_LIGHT.corridor },
   'school campus': { create: () => createSchool('campus'), sky: daySkyTexture, light: SCHOOL_LIGHT.campus },
-  street: { create: createStreet, sky: daySkyTexture, light: STREET_LIGHT },
+  street: { create: createStreetCity, sky: daySkyTexture, light: STREET_LIGHT },
+  'sun city strip': { create: createSunCity, sky: daySkyTexture, light: SUN_CITY_LIGHT },
+  neighbourhood: { create: createNeighbourhood, sky: daySkyTexture, light: NEIGHBOURHOOD_LIGHT },
 }
 
 // Studio backdrops: [top of the sky, horizon, floor]; null = a full scene (SCENES)
@@ -33,6 +36,8 @@ export const BACKDROPS = {
   'school corridor': null,
   'school campus': null,
   street: null,
+  'sun city strip': null,
+  neighbourhood: null,
   coral: ['#d9634f', '#ec8a72', '#e57a63'],
   peach: ['#f3c9ad', '#f8dcc8', '#f2d0b7'],
   mint: ['#7fcfb5', '#bfe8d8', '#a9dfca'],
@@ -524,6 +529,19 @@ export function createStage(canvasParent) {
       applyCameraMove(p1, t1, c.moveTo, c.u, c.sec)
       camPos.lerpVectors(p0, p1, c.w)
       camTarget.lerpVectors(t0, t1, c.w)
+      // a shot's orbit: the whole camera swung round the character (not for POV or still cameras)
+      const orbitOf = (name, view, deg) => (name === 'pov' || view ? 0 : (deg * Math.PI) / 180)
+      const o0 = orbitOf(c.from, c.viewFrom, c.orbitFrom)
+      const o1 = orbitOf(c.to, c.viewTo, c.orbitTo)
+      const orbit = o0 + Math.atan2(Math.sin(o1 - o0), Math.cos(o1 - o0)) * c.w
+      if (orbit) {
+        for (const v of [camPos, camTarget]) {
+          const x = v.x - charPos.x
+          const z = v.z - charPos.z
+          v.x = charPos.x + x * Math.cos(orbit) + z * Math.sin(orbit)
+          v.z = charPos.z - x * Math.sin(orbit) + z * Math.cos(orbit)
+        }
+      }
       // slow drift keeps follow shots alive; a still camera does not drift
       const still = (name, view) => (view || name === 'pov' ? 0 : 1)
       const drift = THREE.MathUtils.lerp(still(c.from, c.viewFrom), still(c.to, c.viewTo), c.w)
@@ -537,6 +555,8 @@ export function createStage(canvasParent) {
         camTarget.x += shake(t, 3) * k * 2
         camTarget.y += shake(t, 4) * k * 1.6
       }
+      // a city model: keep the camera out of walls and above the hills
+      if (scenery?.keepCamera && povBlend < 1) scenery.keepCamera(camPos, camTarget, state.travel)
       camera.position.copy(camPos)
       camera.lookAt(camTarget)
       if (povBlend > 0) camera.rotateZ(povRoll * povBlend) // the head's tilt with each swing
@@ -608,6 +628,9 @@ export function createStage(canvasParent) {
 
   const api = {
     backdropReady,
+    get scenery() {
+      return scenery // the backdrop's scene object (for checks)
+    },
     renderer, scene, camera, chibi, controls,
     setTime, setSize, render, dispose, setOutline, setFreeCamera, setCharacter, setBackdrop, setAO, setDOF,
     startPlacing, stopPlacing, setPlaceMode, setPlaceStart,

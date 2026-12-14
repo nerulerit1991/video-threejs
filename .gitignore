@@ -12,3 +12,7 @@ renders/
 # Sketchfab Standard licence: usable in renders, the file itself must not be redistributed
 public/scenes/
 reference/street_city_buildings_8.glb
+reference/bbr2_-_sun_city_strip.glb
+reference/neighbourhood_city_modular_lowpoly.glb
+# background music: Pixabay-style tracks, keep them out of the repo
+sound/

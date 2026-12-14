@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createRenderRoutes } from './render.js'
 import { createNarrateRoutes } from './narrate.js'
 import { createEpisodeRoutes } from './episode.js'
+import { createMusicRoutes } from './music.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PORT = Number(process.env.API_PORT || 8787)
@@ -19,6 +20,7 @@ try {
 const handleRender = createRenderRoutes(root, sendJson)
 const handleNarrate = createNarrateRoutes(root, sendJson)
 const handleEpisode = createEpisodeRoutes(root, sendJson)
+const handleMusic = createMusicRoutes(root, sendJson)
 
 function sendJson(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -38,6 +40,9 @@ const server = createServer(async (req, res) => {
     }
     if (pathname === '/api/episode') {
       if (await handleEpisode(req, res, pathname)) return
+    }
+    if (pathname === '/api/music' || pathname.startsWith('/api/music/')) {
+      if (await handleMusic(req, res, pathname)) return
     }
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, { ok: true })

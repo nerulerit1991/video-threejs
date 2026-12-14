@@ -14,6 +14,7 @@ export const CAMERA_MOVES = ['none', 'pan', 'zoom', 'rotate 360', 'shaky']
 export const LIGHTS = { normal: 1, dim: 0.55, dark: 0.25, 'pitch dark': 0.08 }
 // Colour grade per shot (see chibi/grade.js); 'none' leaves the picture as rendered.
 export const GRADES = ['none', 'teal orange', 'cool', 'sepia', 'black & white']
+export const DEFAULT_GRADE = 'teal orange' // what a shot gets unless another grade is picked
 // Top speed per action. slide (run, then skid to a stop) changes speed during
 // the shot: see speedOf(). Flips happen on the spot.
 export const SPEED = { idle: 0, walk: 1.25, run: 3.4, wave: 0, jump: 0, slide: 3.4, 'back flip': 0, 'front flip': 0 }
@@ -76,6 +77,31 @@ const BODY_RADIUS = 0.95
 export function setObstacles(o) {
   OBSTACLES = o || null
 }
+// A big city has thousands of boxes: they go in a grid of cells, so a query
+// only looks at the boxes in its own cell. Rebuilt when the list grows (a
+// model finishing loading).
+const GRID = 8
+const EMPTY = []
+function boxesNear(o, px, pz) {
+  if (o.boxes.length < 64) return o.boxes
+  let g = o._grid
+  if (!g || g.n !== o.boxes.length) {
+    g = o._grid = { n: o.boxes.length, cells: new Map() }
+    for (const b of o.boxes) {
+      const [cx0, cz0] = [Math.floor((b[0] - BODY_RADIUS) / GRID), Math.floor((b[1] - BODY_RADIUS) / GRID)]
+      const [cx1, cz1] = [Math.floor((b[2] + BODY_RADIUS) / GRID), Math.floor((b[3] + BODY_RADIUS) / GRID)]
+      if ((cx1 - cx0 + 1) * (cz1 - cz0 + 1) > 40000) continue // never: boxes that big are dropped by the scene
+      for (let cx = cx0; cx <= cx1; cx++)
+        for (let cz = cz0; cz <= cz1; cz++) {
+          const k = cx * 100003 + cz
+          const list = g.cells.get(k)
+          if (list) list.push(b)
+          else g.cells.set(k, [b])
+        }
+    }
+  }
+  return g.cells.get(Math.floor(px / GRID) * 100003 + Math.floor(pz / GRID)) || EMPTY
+}
 // One step of walking from (x0, z0) to (x1, z1); ox/oz = character offsets
 // from still shots. Walking into a solid pushes the character off it and
 // around it: the step turns to follow the solid's edge (toward the side the
@@ -87,9 +113,23 @@ function solidAt(x, z, ox, oz) {
   const P = o.period
   const px = P ? (((x + ox + o.offsetX) % P) + P) % P : x + ox + o.offsetX
   const pz = z + oz
+  // off the model's ground (a gap, the sea, past the edge): solid, pushed back toward the ground
+  if (o.walkable && !o.walkable(px, pz)) {
+    let nx = 0
+    let nz = 0
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4
+      if (o.walkable(px + Math.sin(a) * 1.5, pz + Math.cos(a) * 1.5)) {
+        nx += Math.sin(a)
+        nz += Math.cos(a)
+      }
+    }
+    const n = Math.hypot(nx, nz) || 1
+    return { dx: (nx / n) * 1e-3, dz: (nz / n) * 1e-3, d: 1e-3, R: 1, wall: true }
+  }
   // boxes (building footprints): too close to the nearest point of the box
   if (o.boxes)
-    for (const [x0, z0, x1, z1] of o.boxes) {
+    for (const [x0, z0, x1, z1] of boxesNear(o, px, pz)) {
       if (px < x0 - BODY_RADIUS || px > x1 + BODY_RADIUS || pz < z0 - BODY_RADIUS || pz > z1 + BODY_RADIUS) continue
       const cx = Math.min(Math.max(px, x0), x1)
       const cz = Math.min(Math.max(pz, z0), z1)
@@ -752,10 +792,15 @@ export function evaluate(shots, t) {
       viewFrom: at.index > 0 && at.prev.camera === 'still' ? { view: at.prev.view, start: startOf(at.prev) } : null,
       viewTo: at.shot.camera === 'still' ? { view: at.shot.view, start: startOf(at.shot) } : null,
       prevSec: at.index > 0 ? Math.max(0.1, Number(at.prev.seconds) || 0) : 0,
+      // the camera swung round him by this many degrees (0 = the usual side), so the
+      // shot looks down the street instead of at a blank wall
+      orbitFrom: at.index > 0 ? Number(at.prev.orbit) || 0 : Number(at.shot.orbit) || 0,
+      orbitTo: Number(at.shot.orbit) || 0,
     },
     light: lerp(LIGHTS[at.prev.light] ?? 1, LIGHTS[at.shot.light] ?? 1, at.w), // fades over the shot blend
     // how much of each grade shows: crossfades over the shot blend
-    grade: Object.fromEntries(GRADES.slice(1).map((g) => [g, lerp(at.prev.grade === g ? 1 : 0, at.shot.grade === g ? 1 : 0, at.w)])),
+    // a shot with no grade set gets the house look, teal orange
+    grade: Object.fromEntries(GRADES.slice(1).map((g) => [g, lerp((at.prev.grade || DEFAULT_GRADE) === g ? 1 : 0, (at.shot.grade || DEFAULT_GRADE) === g ? 1 : 0, at.w)])),
     ...(() => {
       const st = staging(shots, t)
       return { travel: st.scroll, stage: st } // the world scrolls by travel; st.char moves the character

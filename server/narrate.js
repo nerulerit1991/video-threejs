@@ -104,7 +104,7 @@ export function createNarrateRoutes(root, sendJson) {
     await mkdir(cacheDir, { recursive: true })
     // The version is part of the key: a change in how a line is spoken makes a new file,
     // so an old recording can never be played again.
-    const hash = createHash('sha1').update(JSON.stringify(['edge3', lang, voice, speed.toFixed(2), mood, pause, text])).digest('hex')
+    const hash = createHash('sha1').update(JSON.stringify(['edge4', lang, voice, speed.toFixed(2), mood, pause, text])).digest('hex')
     const file = path.join(cacheDir, `${hash}.wav`)
     try {
       await stat(file)

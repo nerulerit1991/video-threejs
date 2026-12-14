@@ -8,8 +8,10 @@ A line is said one phrase at a time, so we control two things a plain read
 cannot:
   - emotion: each mood sets the reading rate, pitch and loudness, and the voice
     lifts on "!" and "?", and settles down at the end of a sentence.
-  - pauses: after "," ";" ":" short, after "." "!" "?" longer, after "…" longest.
-    A new line in the text gets a long breath.
+  - pauses: the voice reads a whole sentence at once, commas included, so it
+    flows like real speech (commas get the voice's own short breath). Between
+    sentences, and at "…" or "—", we add a short silence of our own.
+    A new line in the text gets a longer breath.
 The phrases are joined with real silence, so the pauses are exact.
 
 Tagalog (fil-PH) and English voices are the same neural voices Azure sells;
@@ -47,11 +49,13 @@ MOODS = {
 }
 
 # how long to wait after a phrase, in milliseconds
-PAUSES = {".": 400, "!": 420, "?": 450, "…": 780, ",": 170, ";": 260, ":": 260, "—": 280}
-BREATH = 900  # a new line in the text
+# (kept short: a longer gap sounds like the narrator lost his place)
+PAUSES = {".": 220, "!": 240, "?": 260, "…": 420, "—": 200}
+BREATH = 600  # a new line in the text
 
-# A phrase is the words, then any marks that follow them. A new line is a break.
-SPLIT = re.compile(r"([^…—.!?,;:\n]+)([…—.!?,;:]*)|(\n)")
+# A phrase is a sentence (commas stay inside it), then the marks that end it.
+# A new line is a break.
+SPLIT = re.compile(r"([^…—.!?\n]+)([…—.!?]*)|(\n)")
 MAX_PARTS = 60
 
 

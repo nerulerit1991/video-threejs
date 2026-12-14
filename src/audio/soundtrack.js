@@ -3,7 +3,7 @@
 // kuliglig (cicadas), palaka (frogs), a kuwago (owl), a tuko (gecko) and a
 // breeze in the leaves. Every sound is synthesised here (no sample files,
 // so nothing to license). The same mix plays in the preview and goes into the MP4.
-import { SPEED, STRIDE } from '../chibi/animate.js'
+import { SPEED, STRIDE, evaluate } from '../chibi/animate.js'
 
 export const RATE = 48000
 
@@ -271,6 +271,8 @@ export function shotStarts(shots) {
 }
 
 // Each foot lands twice per stride cycle: t·freq ≡ 0.25 or 0.75 (see legs() in animate.js).
+// Footfalls, only while he really walks or runs: not when a wall has stopped
+// him (his legs stand still then), gain scaled by how much he is moving.
 export function footstepTimes(shots) {
   const { starts } = shotStarts(shots)
   const out = []
@@ -284,7 +286,10 @@ export function footstepTimes(shots) {
       if (t >= b) break
       if (t < a) continue
       const ramp = Math.min(1, (t - a) / 0.45) // the walk blends in at the shot start
-      out.push({ t, run: s.action === 'run', gain: (SPEED[s.action] > 2 ? 0.5 : 0.32) * (0.4 + 0.6 * ramp), left: k % 2 === 0 })
+      const g = evaluate(shots, t).gait
+      const moving = Math.min(1, g.walk + g.run)
+      if (moving < 0.35) continue // stopped against a wall
+      out.push({ t, run: s.action === 'run', gain: (SPEED[s.action] > 2 ? 0.5 : 0.32) * (0.4 + 0.6 * ramp) * moving, left: k % 2 === 0 })
     }
   })
   return out
@@ -294,9 +299,10 @@ export function footstepTimes(shots) {
  * Mix the whole soundtrack.
  * @param shots    the shot list
  * @param lines    [{ t, buffer: AudioBuffer }] narrator lines
- * @param opts     { night: bool, effects: bool }
+ * @param opts     { night: bool, effects: bool, music: AudioBuffer | null,
+ *                   steps: [AudioBuffer] single recorded footsteps for the floor (else synthesised) }
  */
-export async function buildSoundtrack(shots, lines, { night = true, effects = true } = {}) {
+export async function buildSoundtrack(shots, lines, { night = true, effects = true, music = null, steps = null } = {}) {
   const { starts, total } = shotStarts(shots)
   const ctx = new OfflineAudioContext(2, Math.ceil((total + 0.05) * RATE), RATE)
   const r = rng(2024)
@@ -322,7 +328,34 @@ export async function buildSoundtrack(shots, lines, { night = true, effects = tr
     const sfx = ctx.createGain()
     sfx.gain.value = 1
     sfx.connect(master)
-    for (const f of footstepTimes(shots)) footstep(ctx, sfx, noise, f.t, r, { gain: f.gain, run: f.run, pan: f.left ? -0.08 : 0.08 })
+    let last = -1
+    for (const f of footstepTimes(shots)) {
+      const pan = f.left ? -0.08 : 0.08
+      if (!steps?.length) {
+        footstep(ctx, sfx, noise, f.t, r, { gain: f.gain, run: f.run, pan })
+        continue
+      }
+      // a recorded step: never the same one twice in a row, a little higher or
+      // lower each time, and cut short to fit the rhythm (running steps are quicker)
+      let k = Math.floor(r() * steps.length)
+      if (k === last && steps.length > 1) k = (k + 1) % steps.length
+      last = k
+      const buf = steps[k]
+      const rate = (f.run ? 1.06 : 0.97) + r() * 0.08
+      const room = 0.5 / (STRIDE[f.run ? 'run' : 'walk'] || 2) // time to the next footfall
+      const dur = Math.min(buf.duration / rate, room * 0.95)
+      const src = ctx.createBufferSource()
+      src.buffer = buf
+      src.playbackRate.value = rate
+      const g = ctx.createGain()
+      const peak = f.gain * (f.run ? 1.5 : 1.3) * (0.85 + r() * 0.3)
+      g.gain.setValueAtTime(peak, f.t)
+      g.gain.setValueAtTime(peak, f.t + dur * 0.55)
+      g.gain.linearRampToValueAtTime(0, f.t + dur) // fade the tail out where it is cut
+      chain(src, g, panner(ctx, pan), sfx)
+      src.start(f.t)
+      src.stop(f.t + dur + 0.01)
+    }
     // a rustle in the grass when he's startled
     shots.forEach((s, i) => {
       if (s.expression === 'surprised') rustle(ctx, sfx, noise, starts[i] + 0.15, r, 0.8, 0.55)
@@ -358,6 +391,8 @@ export async function buildSoundtrack(shots, lines, { night = true, effects = tr
     s.connect(voice)
     s.start(l.t)
   }
+
+  if (music) addMusic(ctx, music, total)
 
   return ctx.startRendering()
 }
@@ -446,4 +481,137 @@ export class LivePlayer {
     this.startedAt = now
     this.offset = t
   }
+}
+
+// ---------- background music ----------
+export const MUSIC_VOLUME = 0.05 // 5 %: well under the narrator and the effects
+const MUSIC_FADE_IN = 2
+const MUSIC_FADE_OUT = 3
+
+// The track from the start of the video, looped if the video is longer, at a
+// steady 5 % with a fade in at the start and a fade out at the end. It goes
+// straight to the output (not through the compressor) so it stays at 5 %.
+function addMusic(ctx, music, total) {
+  const g = ctx.createGain()
+  const fadeIn = Math.min(MUSIC_FADE_IN, total / 3)
+  const fadeOut = Math.min(MUSIC_FADE_OUT, total / 3)
+  g.gain.setValueAtTime(0, 0)
+  g.gain.linearRampToValueAtTime(MUSIC_VOLUME, fadeIn)
+  g.gain.setValueAtTime(MUSIC_VOLUME, Math.max(fadeIn, total - fadeOut))
+  g.gain.linearRampToValueAtTime(0, total)
+  g.connect(ctx.destination)
+  const src = ctx.createBufferSource()
+  src.buffer = music
+  src.loop = music.duration < total
+  src.connect(g)
+  src.start(0)
+  src.stop(total)
+}
+
+const musicCache = new Map()
+// The tracks in the project's sound/ folder: [{ file, name }].
+export async function musicTracks() {
+  try {
+    const r = await fetch('/api/music')
+    return r.ok ? (await r.json()).tracks : []
+  } catch {
+    return []
+  }
+}
+// One track, decoded at the soundtrack's rate (kept, so it loads once).
+export function loadMusic(file) {
+  if (!musicCache.has(file)) {
+    const p = (async () => {
+      const r = await fetch('/api/music/' + encodeURIComponent(file))
+      if (!r.ok) throw new Error(`Music "${file}" could not be loaded (${r.status}).`)
+      return new OfflineAudioContext(2, 1, RATE).decodeAudioData(await r.arrayBuffer())
+    })()
+    musicCache.set(file, p)
+    p.catch(() => musicCache.delete(file))
+  }
+  return musicCache.get(file)
+}
+
+// ---------- recorded footsteps ----------
+// The recordings in sound/ are cut into single steps: each step starts where
+// the sound jumps up (the heel), and ends before the next one, with a short
+// fade. Each step is levelled, and the quiet bits (rustles between steps) are
+// left out. Kept per file, so it is done once.
+const stepCache = new Map()
+let stepFiles = null
+export async function footstepFiles() {
+  stepFiles ??= fetch('/api/music')
+    .then((r) => (r.ok ? r.json() : {}))
+    .then((d) => d.footsteps || {})
+    .catch(() => ({}))
+  return stepFiles
+}
+
+export function sliceSteps(buffer) {
+  const rate = buffer.sampleRate
+  const data = buffer.getChannelData(0)
+  const other = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null
+  const win = Math.round(rate * 0.005)
+  const env = []
+  for (let i = 0; i < data.length; i += win) {
+    let m = 0
+    for (let k = i; k < Math.min(data.length, i + win); k++) m = Math.max(m, Math.abs(data[k]), other ? Math.abs(other[k]) : 0)
+    env.push(m)
+  }
+  const peak = Math.max(...env) || 1
+  // onsets: the level jumps well above where it was a moment ago
+  const onsets = []
+  const gap = Math.round(0.22 / 0.005) // steps are at least this far apart
+  for (let i = 4; i < env.length; i++) {
+    const before = Math.max(...env.slice(Math.max(0, i - 8), i - 1))
+    if (env[i] > peak * 0.05 && env[i] > before * 2 && (!onsets.length || i - onsets[onsets.length - 1] > gap)) onsets.push(i)
+  }
+  const cuts = []
+  onsets.forEach((o, n) => {
+    const start = Math.max(0, (o - 2) * win)
+    const next = n + 1 < onsets.length ? onsets[n + 1] * win - Math.round(rate * 0.02) : data.length
+    const end = Math.min(next, start + Math.round(rate * 0.45))
+    const len = end - start
+    if (len < rate * 0.06) return
+    let top = 0
+    for (let k = start; k < end; k++) top = Math.max(top, Math.abs(data[k]))
+    // start just before the heel (the first moment at half the step's peak),
+    // so the impact lands on the footfall, not a rustle before it
+    let heel = start
+    while (heel < end && Math.abs(data[heel]) < top * 0.5) heel++
+    const from = Math.max(start, heel - Math.round(rate * 0.008))
+    cuts.push({ start: from, len: end - from, top })
+  })
+  // keep the steps near the usual loudness: not faint rustles, not a loud bang or other noise
+  const tops = cuts.map((c) => c.top).sort((a, b) => a - b)
+  const median = tops[Math.floor(tops.length / 2)] || 0
+  const steps = []
+  for (const { start, len, top } of cuts) {
+    if (top < median * 0.35 || top > median * 3) continue
+    const step = new AudioBuffer({ length: len, numberOfChannels: 1, sampleRate: rate })
+    const out = step.getChannelData(0)
+    const fadeIn = Math.round(rate * 0.003)
+    const fadeOut = Math.round(len * 0.35)
+    for (let k = 0; k < len; k++) {
+      const v = other ? (data[start + k] + other[start + k]) / 2 : data[start + k]
+      const fi = Math.min(1, k / fadeIn)
+      const fo = Math.min(1, (len - k) / fadeOut)
+      out[k] = (v / top) * 0.9 * fi * fo
+    }
+    steps.push(step)
+  }
+  return steps
+}
+
+/** Single footsteps for a surface ('grass' | 'wood' | 'concrete'), [] if there is no recording. */
+export async function loadSteps(surface) {
+  const files = await footstepFiles()
+  const file = files[surface]
+  if (!file) return []
+  if (!stepCache.has(file)) {
+    const p = loadMusic(file).then(sliceSteps)
+    stepCache.set(file, p)
+    p.catch(() => stepCache.delete(file))
+  }
+  return stepCache.get(file)
 }

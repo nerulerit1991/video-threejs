@@ -37,7 +37,7 @@ Each shot is a few seconds of what the character does. Fields (use only the list
 - "camera": one of ${list(opts.cameras)}. "pov" sees through his eyes (use it for a moment of looking or running, not for talking).
 - "move": camera effect, one of ${list(opts.moves)}. Mostly "none"; use effects for emphasis. Always "none" when camera is "pov".
 - "light": one of ${list(opts.lights)}. "normal" unless the story gets darker (power out, clouds over the moon, fear).
-- "grade": one of ${list(opts.grades)}. Mostly "none"; e.g. "sepia" or "black & white" for a memory or flashback.
+- "grade": one of ${list(opts.grades)}. Mostly "teal orange" (the show's normal look); e.g. "sepia" or "black & white" for a memory or flashback, "cool" for a cold or lonely moment.
 - "cut": true to start the shot at once (a hard cut: a new angle, a jump, a shock). false (default) blends smoothly from the last shot.
 - "talk": true when HE is the one speaking (his mouth moves with the narrator line, said in his own words), false for third-person narration.
   Do NOT add "${opts.name} said" / "sabi ni ${opts.name}" yourself: the app adds it after his lines.
@@ -77,7 +77,7 @@ DIRECTING: you are a good film director. Tell the story GRADUALLY, beat by beat,
 Use ${opts.minShots}-${opts.maxShots} shots unless the user asks for a different length.
 
 Reply exactly in this shape:
-{"title": "short episode title", "shots": [{"seconds": 3, "action": "idle", "expression": "neutral", "facing": "front", "camera": "wide", "move": "none", "light": "normal", "grade": "none", "talk": false, "cut": false, "narration": {"tl": "...", "en": "..."}}, {"card": true, "seconds": 3, "text": {"tl": "...", "en": "..."}}]}`
+{"title": "short episode title", "shots": [{"seconds": 3, "action": "idle", "expression": "neutral", "facing": "front", "camera": "wide", "move": "none", "light": "normal", "grade": "teal orange", "talk": false, "cut": false, "narration": {"tl": "...", "en": "..."}}, {"card": true, "seconds": 3, "text": {"tl": "...", "en": "..."}}]}`
 }
 
 function parseJson(text) {
@@ -102,7 +102,7 @@ function cleanShots(raw, opts) {
       if (!Number.isFinite(seconds)) seconds = 3
       const need = Math.max(...Object.values(text).map((t) => words(t) / 3)) + 1.2 // time to read it
       seconds = Math.ceil(Math.min(6, Math.max(2, seconds, need)) * 2) / 2
-      const base = last || { action: 'idle', expression: 'neutral', facing: 'front', camera: 'full', move: 'none', light: 'normal', grade: 'none' }
+      const base = last || { action: 'idle', expression: 'neutral', facing: 'front', camera: 'full', move: 'none', light: 'normal', grade: 'teal orange' }
       return { ...base, action: 'idle', talk: false, card: true, seconds, text, narration: { tl: '', en: '' } }
     }
     const camera = pick(s?.camera, opts.cameras, 'full')
@@ -120,7 +120,7 @@ function cleanShots(raw, opts) {
       camera,
       move: camera === 'pov' ? 'none' : pick(s?.move, opts.moves, 'none'),
       light: pick(s?.light, opts.lights, 'normal'),
-      grade: pick(s?.grade, opts.grades, 'none'),
+      grade: pick(s?.grade, opts.grades, 'teal orange'),
       talk: s?.talk === true,
       cut: s?.cut === true,
       seconds,
