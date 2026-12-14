@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+models/*.glb
+.venv/
+local3d/hf/
+local3d/weights/
+local3d/triposr/.git/
+__pycache__/
+renders/
