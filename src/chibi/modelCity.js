@@ -265,11 +265,75 @@ export function createModelCity(cfg) {
       throw new Error(cfg.missing || `The ${cfg.name} model is missing (${cfg.url}).`)
     })
 
+  // n places for the scenes of a story, spread over the whole map: open spots
+  // (room to walk and look round) on the ground, each as far as it can be
+  // from the others. The first is the start (0, 0). Travel coordinates.
+  const placeCache = new Map()
+  function places(n) {
+    if (placeCache.has(n)) return placeCache.get(n)
+    const out = [{ x: 0, z: 0 }]
+    const [bx0, bz0, bx1, bz1] = obstacles.bounds || [-50, -50, 50, 50]
+    const boxes = obstacles.boxes
+    const room = (x, z) => {
+      let best = 10
+      for (const [x0, z0, x1, z1] of boxes) {
+        const dx = Math.max(x0 - x, 0, x - x1)
+        const dz = Math.max(z0 - z, 0, z - z1)
+        if (dx > best || dz > best) continue
+        best = Math.min(best, Math.hypot(dx, dz))
+      }
+      return best
+    }
+    // open spots on a grid over the map
+    const stepX = Math.max(3, (bx1 - bx0) / 48)
+    const stepZ = Math.max(3, (bz1 - bz0) / 48)
+    // how built-up a spot is: walls (buildings, fences, shops) within 30 m. A
+    // place for a scene has things around it, not an empty beach or field.
+    const centres = boxes.filter(([x0, z0, x1, z1]) => x1 - x0 < 200 && z1 - z0 < 200).map(([x0, z0, x1, z1]) => [(x0 + x1) / 2, (z0 + z1) / 2])
+    const near = (x, z) => {
+      let n = 0
+      for (const [cx, cz] of centres) if (Math.abs(cx - x) < 30 && Math.abs(cz - z) < 30) n++
+      return n
+    }
+    const spots = []
+    // not near the outer edge: from there the camera would look past the model
+    const mx = (bx1 - bx0) * 0.12
+    const mz = (bz1 - bz0) * 0.12
+    for (let x = bx0 + mx; x <= bx1 - mx; x += stepX)
+      for (let z = bz0 + mz; z <= bz1 - mz; z += stepZ) {
+        if (obstacles.walkable && !obstacles.walkable(x, z)) continue
+        // street level, like the start (flat roofs are ground too, but not a place to stand)
+        if (Math.abs(groundAt(x, z)) > 3) continue
+        const r = room(x, z)
+        if (r >= 4) spots.push({ x, z, r, n: near(x, z) })
+      }
+    // only the built-up part of the map
+    const busiest = spots.reduce((m, sp) => Math.max(m, sp.n), 0)
+    for (let k = spots.length - 1; k >= 0; k--) if (spots[k].n < Math.max(4, busiest * 0.35)) spots.splice(k, 1)
+    // farthest first: each new place as far as possible from those already picked
+    // (a roomier spot wins a near tie), so the story visits the whole map
+    while (out.length < n && spots.length) {
+      let best = null
+      let bestScore = -1
+      for (const sp of spots) {
+        let d = Infinity
+        for (const p of out) d = Math.min(d, Math.hypot(sp.x - p.x, sp.z - p.z))
+        const score = d * (0.8 + 0.04 * Math.min(sp.r, 10))
+        if (score > bestScore) (bestScore = score), (best = sp)
+      }
+      out.push({ x: best.x, z: best.z })
+      spots.splice(spots.indexOf(best), 1)
+    }
+    placeCache.set(n, out)
+    return out
+  }
+
   return {
     group,
     obstacles,
     ready,
     groundAt,
+    places,
     get stats() {
       return stats
     },

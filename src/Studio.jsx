@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment as Group, useEffect, useRef, useState } from 'react'
 import { createStage, BACKDROPS } from './chibi/stage.js'
 import { SUN_CITY_CREDIT } from './chibi/modelCity.js'
 import { planShots } from './planShots.js'
-import { PRESETS, DEFAULT_PRESET, HAT_STYLES, HAT_LABELS, TOP_STYLES, TOP_LABELS, HAIR_CUTS, HAIR_CUT_LABELS, HAIR_COLORS } from './chibi/presets.js'
-import { ACTIONS, CAMERAS, CAMERA_MOVES, FACINGS, LIGHTS, GRADES, DEFAULT_GRADE, totalSeconds } from './chibi/animate.js'
+import { HAT_STYLES, HAT_LABELS, TOP_STYLES, TOP_LABELS, HAIR_CUT_LABELS, HAIR_COLORS, hairCutsFor, lookFor } from './chibi/presets.js'
+import { ACTIONS, EYES, CAMERAS, CAMERA_MOVES, FACINGS, LIGHTS, GRADES, DEFAULT_GRADE, totalSeconds, whoOf } from './chibi/animate.js'
 import { EXPRESSIONS } from './chibi/face.js'
 import { buildSoundtrack, encodeWav, LivePlayer, shotStarts, musicTracks, loadMusic, loadSteps } from './audio/soundtrack.js'
-import { LANGS, VOICES, MOODS, PAUSES, SAMPLE_SCRIPT, LINE_DELAY, speakLine, narrationStatus, defaultVoice, isVoice } from './audio/narration.js'
+import { effectsOf, matchEffect, sfxFiles, loadEffect, searchLinks, slugOf, isAmbience } from './audio/sfx.js'
+import { LANGS, VOICES, MOODS, PAUSES, TONES, SAMPLE_SCRIPT, LINE_DELAY, speakLine, narrationStatus, defaultVoice, isVoice, toneFor } from './audio/narration.js'
 import Notes from './Notes.jsx'
-import { drawOverlay, spokenLine, captionsFor, DEFAULT_NAME } from './overlay.js'
+import { drawOverlay, spokenLine, spokenParts, captionsFor, DEFAULT_NAME } from './overlay.js'
 import './studio.css'
 
 const DEFAULT_SHOTS = [
@@ -22,7 +23,7 @@ const DEFAULT_SHOTS = [
 const DEFAULT_SOUND = {
   lang: 'tl',
   voice: { tl: defaultVoice('tl'), en: defaultVoice('en') },
-  mood: 'story',
+  mood: 'auto', // each line its own emotion (see toneFor)
   pause: 'normal',
   narrator: true,
   subtitles: true,
@@ -45,6 +46,44 @@ const EPISODE_KEY = 'chibi-episode-prompt'
 const LOOK_KEY = 'chibi-look-v11'
 
 const EDITABLE = ['hat', 'hatColor', 'topStyle', 'hairCut', 'glasses', 'skin', 'hair', 'eyes', 'top', 'bottom', 'shoes']
+
+// ---------- the cast ----------
+// Each character (a tab) keeps one name, he/she, look and voice, so they look
+// and sound the same in every shot. A shot is about one of them (shot.who) and
+// may show others (shot.with); the narrator keeps its own voice.
+const MAX_CAST = 4
+const VOICE_FOR = {
+  male: { tl: 'fil-PH-AngeloNeural', en: 'en-US-AndrewMultilingualNeural' },
+  female: { tl: 'fil-PH-BlessicaNeural', en: 'en-US-AvaMultilingualNeural' },
+}
+const PITCHES = { '-10': 'Deeper', 0: 'As the voice is', 10: 'A little higher', 20: 'Higher (young)', 30: 'Much higher (small child)' }
+const clampPitch = (v) => {
+  const n = Math.round((Number(v) || 0) / 10) * 10
+  return Math.min(30, Math.max(-10, n))
+}
+function validMember(m = {}, i = 0) {
+  const gender = m.gender === 'female' ? 'female' : 'male'
+  const voice = {}
+  for (const lang of Object.keys(VOICES)) voice[lang] = isVoice(lang, m.voice?.[lang]) ? m.voice[lang] : VOICE_FOR[gender][lang]
+  return {
+    id: String(m.id || `c${i + 1}`),
+    name: m.name ?? DEFAULT_NAME,
+    gender,
+    character: { ...lookFor(gender), ...pick(m.character || {}), gender },
+    voice,
+    pitch: clampPitch(m.pitch),
+  }
+}
+// older saves had one character: name, gender and character at the top
+function castFrom(saved) {
+  if (Array.isArray(saved?.cast) && saved.cast.length) return saved.cast.slice(0, MAX_CAST).map(validMember)
+  return [validMember({ id: 'c1', name: saved?.name || DEFAULT_NAME, gender: saved?.gender, character: saved?.character, pitch: 10 })]
+}
+const castInfo = (cast) => cast.map((m) => ({ id: m.id, name: String(m.name || '').trim() || DEFAULT_NAME, gender: m.gender }))
+// the backdrops that are whole towns (model maps): stories move between places in them
+const BIG_MAPS = new Set(['street', 'neighbourhood', 'sun city strip'])
+const memberOf = (cast, shot) => cast.find((m) => m.id === whoOf(shot, cast)) || cast[0]
+const nameOf = (m) => String(m?.name || '').trim() || DEFAULT_NAME
 const pick = (c) => Object.fromEntries(EDITABLE.filter((k) => k in c).map((k) => [k, c[k]]))
 
 // Old saves may name a voice this app no longer has (an offline or Azure voice).
@@ -82,8 +121,7 @@ const surfaceOf = (backdrop) => SURFACES[backdrop] || 'wood'
 const overlayOptions = (look) => ({
   lang: look.sound?.lang || 'tl',
   subtitles: look.sound?.subtitles !== false,
-  name: look.name || DEFAULT_NAME,
-  gender: look.gender || 'male',
+  cast: castInfo(look.cast),
 })
 
 function validSound(sound) {
@@ -92,7 +130,8 @@ function validSound(sound) {
   return {
     ...sound,
     voice,
-    mood: sound.mood in MOODS ? sound.mood : DEFAULT_SOUND.mood,
+    // "story" was the old one-for-all default: lines now get their own emotion
+    mood: sound.mood in MOODS && sound.mood !== 'story' ? sound.mood : DEFAULT_SOUND.mood,
     pause: sound.pause in PAUSES ? sound.pause : DEFAULT_SOUND.pause,
   }
 }
@@ -101,17 +140,19 @@ function loadLook() {
   try {
     const saved = JSON.parse(localStorage.getItem(LOOK_KEY))
     // only colors and accessories can change; the character itself is fixed
-    if (saved?.character)
+    if (saved?.character || saved?.cast) {
+      const { name: _n, gender: _g, character: _c, ...rest } = saved
       return {
         dof: 0.5,
-        ...saved,
+        ...rest,
         sound: validSound({ ...DEFAULT_SOUND, ...saved.sound }),
-        character: { ...PRESETS[DEFAULT_PRESET], ...pick(saved.character) },
+        cast: castFrom(saved),
       }
+    }
   } catch {
     // Ignore bad saved data.
   }
-  return { character: { ...PRESETS[DEFAULT_PRESET] }, backdrop: 'filipino night', ao: true, dof: 0.5, sound: { ...DEFAULT_SOUND } }
+  return { cast: castFrom(null), backdrop: 'filipino night', ao: true, dof: 0.5, sound: { ...DEFAULT_SOUND } }
 }
 
 function loadShots() {
@@ -131,6 +172,7 @@ export default function Studio() {
   const [shots, setShots] = useState(loadShots)
   const shotsRef = useRef(shots)
   const [playing, setPlaying] = useState(true)
+  const coverRef = useRef(false) // something still rendering: hold the video at its place, silent
   const playingRef = useRef(true)
   const timeRef = useRef(0)
   const [time, setTime] = useState(0)
@@ -153,7 +195,8 @@ export default function Studio() {
   playerRef.current ??= new LivePlayer()
   const soundtrackRef = useRef(null) // { key, promise }
   const captionsRef = useRef(null) // subtitle pieces timed to the narrator voice
-  const [soundState, setSoundState] = useState({ state: 'idle', message: '' })
+  const [soundState, setSoundState] = useState({ state: 'idle', message: '', progress: 0 })
+  const soundProgress = (k) => setSoundState((st) => (st.state === 'building' ? { ...st, progress: Math.max(st.progress || 0, k) } : st))
   const [voiceReady, setVoiceReady] = useState(null)
   // Episode prompt: describe the episode, Claude writes the whole shot list.
   const [episodePrompt, setEpisodePrompt] = useState(() => localStorage.getItem(EPISODE_KEY) || '')
@@ -180,10 +223,11 @@ export default function Studio() {
     localStorage.setItem(LOOK_KEY, JSON.stringify(look))
     const stage = stageRef.current
     if (!stage) return
-    const key = JSON.stringify(look.character)
+    const key = JSON.stringify(look.cast.map((m) => [m.id, m.character]))
     if (builtRef.current !== key) {
       builtRef.current = key
-      stage.setCharacter(look.character)
+      stage.setCast(look.cast.map((m) => ({ id: m.id, config: m.character })))
+      watchCast(stage)
     }
     stage.setBackdrop(look.backdrop)
     stage.setAO(look.ao)
@@ -191,6 +235,18 @@ export default function Studio() {
   }, [look])
   // a model backdrop (the cities) takes a few seconds to load: say so on the picture
   const [backdropLoading, setBackdropLoading] = useState(false)
+  // the characters' heads and hair build in the background: covered until they are done
+  const [castLoading, setCastLoading] = useState(true)
+  const castTurn = useRef(0)
+  function watchCast(stage) {
+    if (!stage) return
+    const turn = ++castTurn.current
+    setCastLoading(true)
+    stage
+      .castReady()
+      .catch(() => {})
+      .then(() => turn === castTurn.current && setCastLoading(false))
+  }
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
@@ -219,20 +275,28 @@ export default function Studio() {
   useEffect(() => {
     musicTracks().then(setTracks)
   }, [])
+  // the sound effects the user downloaded into sound/sfx/ (checked again on request)
+  const [sfxLib, setSfxLib] = useState({ dir: '', files: [] })
+  const checkSfx = () => sfxFiles().then(setSfxLib)
+  useEffect(() => {
+    checkSfx()
+  }, [])
   useEffect(() => {
     narrationStatus().then((st) => setVoiceReady(st ? Boolean(st.tl && st.en) : null))
   }, [])
 
   // Narrator lines + sound effects, mixed into one soundtrack (rebuilt when the shots or settings change).
   const sound = look.sound || DEFAULT_SOUND
-  const soundKey = JSON.stringify([shots, sound, look.backdrop, look.name, look.gender])
+  const soundKey = JSON.stringify([shots, sound, look.backdrop, look.cast.map((m) => [m.id, m.name, m.gender, m.voice, m.pitch]), sfxLib.files.map((f) => f.file)])
   function getSoundtrack() {
     if (soundtrackRef.current?.key === soundKey) return soundtrackRef.current.promise
     const snapShots = shots
     const snapSound = sound
-    const snapWho = { name: look.name || DEFAULT_NAME, gender: look.gender || 'male' }
+    const snapCast = look.cast
+    const snapWho = { cast: castInfo(snapCast) }
     const night = look.backdrop === 'filipino night'
     const surface = surfaceOf(look.backdrop)
+    const snapLib = sfxLib.files
     const promise = (async () => {
       const { starts } = shotStarts(snapShots)
       const lines = []
@@ -240,17 +304,38 @@ export default function Studio() {
       if (snapSound.narrator) {
         const lang = snapSound.lang
         const voice = snapSound.voice[lang]
+        const GAP = 0.12 // between a character's line and the narrator's "Kiko said."
+        const toSay = snapShots.filter((s, i) => spokenParts(snapShots, i, lang, snapWho).line).length || 1
+        let said = 0
         await Promise.all(snapShots.map(async (s, i) => {
-          const text = spokenLine(snapShots, i, lang, snapWho) // "… Kiko said." / "he asked." / none, as fits
-          if (!text) return
+          // a character's line is said in their own voice; the narrator adds who said it
+          const { line, tag, raw, talk } = spokenParts(snapShots, i, lang, snapWho)
+          if (!line) return
           const room = Math.max(0.5, (Number(s.seconds) || 0) - LINE_DELAY - 0.15)
           try {
-            const buffer = await speakLine(lang, voice, text, room, snapSound.mood, snapSound.pause)
-            lines.push({ t: starts[i] + LINE_DELAY, buffer, text })
-            if (buffer.duration > room + 0.3) problems.push(`Shot ${i + 1}: the line is ${buffer.duration.toFixed(1)}s, longer than the shot.`)
+            // the emotion of this line (the narrator's "sabi niya" stays plain storytelling)
+            const tone = toneFor(s, talk, snapSound.mood)
+            const tagBuf = tag ? await speakLine(lang, voice, tag, room / 3, 'story', snapSound.pause) : null
+            const who = talk ? memberOf(snapCast, s) : null
+            const lineRoom = Math.max(0.5, room - (tagBuf ? tagBuf.duration + GAP : 0))
+            const buffer = who
+              ? await speakLine(lang, who.voice[lang], line, lineRoom, tone, snapSound.pause, who.pitch)
+              : await speakLine(lang, voice, line, lineRoom, tone, snapSound.pause)
+            const t = starts[i] + LINE_DELAY
+            const said = { t, buffer, text: line }
+            lines.push(said)
+            // the narrator's "tanong niya" is heard after the line; on screen it stays with it
+            if (tagBuf) {
+              const tagT = t + buffer.duration + GAP
+              lines.push({ t: tagT, buffer: tagBuf, text: tag, tag: true })
+              said.tail = { text: `${/[.!?…"'”]$/.test(line) ? ' ' : ', '}${raw}.`, end: tagT + tagBuf.duration }
+            }
+            const total = buffer.duration + (tagBuf ? tagBuf.duration + GAP : 0)
+            if (total > room + 0.3) problems.push(`Shot ${i + 1}: the line is ${total.toFixed(1)}s, longer than the shot.`)
           } catch (error) {
             problems.push(error.message)
           }
+          soundProgress((++said / toSay) * 0.8) // the voices are most of the wait
         }))
       }
       let music = null
@@ -268,9 +353,37 @@ export default function Studio() {
         await stageRef.current?.backdropReady().catch(() => {})
         steps = await loadSteps(surface).catch(() => null)
       }
-      const buffer = await buildSoundtrack(snapShots, lines, { night, effects: snapSound.effects, music, steps })
+      // the script's sound effects that the user has a file for (the rest are listed as missing)
+      let sfx = null
+      if (snapSound.effects) {
+        sfx = new Map()
+        for (const fx of effectsOf(snapShots)) {
+          const file = matchEffect(fx.name, snapLib)
+          if (!file) continue
+          try {
+            sfx.set(fx.name, await loadEffect(file))
+          } catch (error) {
+            problems.push(error.message)
+          }
+        }
+      }
+      soundProgress(0.9)
+      const buffer = await buildSoundtrack(snapShots, lines, { night, effects: snapSound.effects, music, steps, scriptFx: sfx })
       // subtitles follow the voice: when each piece of each line is actually said
-      const captions = snapSound.narrator ? lines.flatMap((l) => captionsFor(l.text, l.t, l.buffer)).sort((a, b) => a.t0 - b.t0) : null
+      const captions = snapSound.narrator
+        ? lines
+            .filter((l) => !l.tag)
+            .flatMap((l) => {
+              const caps = captionsFor(l.text, l.t, l.buffer)
+              const last = caps[caps.length - 1]
+              if (l.tail && last) {
+                last.text += l.tail.text
+                last.t1 = Math.max(last.t1, l.tail.end)
+              }
+              return caps
+            })
+            .sort((a, b) => a.t0 - b.t0)
+        : null
       return { buffer, captions, problems: [...new Set(problems)] }
     })()
     soundtrackRef.current = { key: soundKey, promise }
@@ -278,9 +391,9 @@ export default function Studio() {
   }
   useEffect(() => {
     let cancelled = false
-    setSoundState({ state: 'building', message: '' })
     captionsRef.current = null // until the new voice is ready, subtitles follow the shots
     const id = setTimeout(() => {
+      setSoundState({ state: 'building', message: '', progress: 0 })
       getSoundtrack()
         .then(({ buffer, captions, problems }) => {
           if (cancelled) return
@@ -311,8 +424,9 @@ export default function Studio() {
     stageRef.current = stage
     window.__chibi = stage // handy for debugging in the console
     const l = lookRef.current
-    builtRef.current = JSON.stringify(l.character)
-    stage.setCharacter(l.character)
+    builtRef.current = JSON.stringify(l.cast.map((m) => [m.id, m.character]))
+    stage.setCast(l.cast.map((m) => ({ id: m.id, config: m.character })))
+    watchCast(stage)
     stage.setBackdrop(l.backdrop)
     stage.setAO(l.ao)
     stage.setDOF(l.dof)
@@ -352,7 +466,8 @@ export default function Studio() {
       last = now
       if (renderingRef.current) return
       const length = totalSeconds(shotsRef.current)
-      if (playingRef.current && length > 0) timeRef.current = (timeRef.current + dt) % length
+      const hold = coverRef.current
+      if (playingRef.current && !hold && length > 0) timeRef.current = (timeRef.current + dt) % length
       if (!length) timeRef.current = 0
       // while placing, show that shot as it starts (as a cut, so nothing blends in)
       const pi = placingRef.current
@@ -363,7 +478,7 @@ export default function Studio() {
       const og = overlay.getContext('2d')
       og.clearRect(0, 0, overlay.width, overlay.height)
       if (shotsRef.current.length && pi == null) drawOverlay(og, overlay.width, overlay.height, shotsRef.current, timeRef.current, { ...overlayOptions(lookRef.current), captions: captionsRef.current, lift: barShownRef.current ? 46 * (overlay.width / overlay.clientWidth || 1) : 0 })
-      playerRef.current.sync(timeRef.current, playingRef.current)
+      playerRef.current.sync(timeRef.current, playingRef.current && !hold)
       if (now - lastUi > 100) {
         lastUi = now
         setTime(timeRef.current)
@@ -399,7 +514,36 @@ export default function Studio() {
       ;[next[i], next[j]] = [next[j], next[i]]
       return next
     })
-  const setChar = (patch) => setLook((l) => ({ ...l, character: { ...l.character, ...patch } }))
+  // the character tab being edited
+  const [tab, setTab] = useState(0)
+  const castTab = Math.min(tab, look.cast.length - 1)
+  const member = look.cast[castTab]
+  const setMember = (patch) => setLook((l) => ({ ...l, cast: l.cast.map((m, k) => (k === castTab ? { ...m, ...patch } : m)) }))
+  const setChar = (patch) => setMember({ character: { ...member.character, ...patch } })
+  function setGender(gender) {
+    // a new gender: its own face, hair list and voices; the colours they picked stay
+    const keep = Object.fromEntries(['skin', 'eyes', 'hair'].map((k) => [k, member.character[k]]))
+    const base = lookFor(gender)
+    setMember({ gender, character: { ...base, ...keep, hairCut: base.hairCut, gender }, voice: { ...VOICE_FOR[gender] } })
+  }
+  function addMember() {
+    if (look.cast.length >= MAX_CAST) return
+    const used = new Set(look.cast.map((m) => m.id))
+    let n = look.cast.length + 1
+    while (used.has(`c${n}`)) n++
+    const gender = look.cast.some((m) => m.gender === 'female') ? 'male' : 'female'
+    const m = validMember({ id: `c${n}`, name: gender === 'female' ? 'Sarah' : 'Ben', gender, pitch: 10 })
+    setLook((l) => ({ ...l, cast: [...l.cast, m] }))
+    setTab(look.cast.length)
+  }
+  function removeMember(k) {
+    if (look.cast.length < 2) return
+    const id = look.cast[k].id
+    setLook((l) => ({ ...l, cast: l.cast.filter((_, j) => j !== k) }))
+    // their shots go to the first character; they leave the others
+    setShots((list) => list.map((s) => ({ ...s, who: s.who === id ? undefined : s.who, with: Array.isArray(s.with) ? s.with.filter((w) => w !== id) : s.with })))
+    setTab(0)
+  }
   const addShot = () => setShots((list) => [...list, list.length ? { ...list[list.length - 1], card: false } : { ...NEW_SHOT }])
   // A text card: a shot of just words on black, between scenes. It keeps the
   // last shot's settings underneath, so the story carries on after it.
@@ -414,14 +558,14 @@ export default function Studio() {
     setChecking(true)
     try {
       const before = shots
-      const plan = await planShots(stageRef.current, before)
+      const plan = await planShots(stageRef.current, before, { review: reviewShots, nameOf: castName })
       if (!plan.checked) {
         setPlanNote({ changes: ['Only the city backdrops (street, neighbourhood, sun city strip) can be checked; the others look right from every camera.'], undo: null })
         return
       }
-      const changed = plan.changes.some((c) => !c.includes('left as it is'))
+      const changed = JSON.stringify(plan.shots) !== JSON.stringify(before)
       if (changed) setShots(plan.shots)
-      setPlanNote({ changes: plan.changes, undo: changed ? before : null })
+      setPlanNote({ changes: changed || plan.changes.length ? plan.changes : ['Every shot already looks right and uses the map well.'], undo: changed ? before : null })
     } finally {
       setChecking(false)
     }
@@ -439,6 +583,7 @@ export default function Studio() {
     if (!prompt || episode.state === 'working') return
     finishPlacing()
     setEpisode({ state: 'working', message: '', title: '' })
+    playerRef.current?.stop() // the picture is covered while the AI writes
     try {
       const res = await fetch('/api/episode', {
         method: 'POST',
@@ -446,10 +591,13 @@ export default function Studio() {
         body: JSON.stringify({
           prompt,
           backdrop: look.backdrop,
-          name: look.name || DEFAULT_NAME,
+          bigMap: BIG_MAPS.has(look.backdrop), // a whole town: the story uses several places in it
+          name: nameOf(look.cast[0]),
+          cast: castInfo(look.cast).map(({ name, gender }) => ({ name, gender })),
           // the choices the shot editor offers, so the answer always fits it
           options: {
             actions: ACTIONS,
+            eyes: EYES,
             expressions: Object.keys(EXPRESSIONS),
             facings: Object.keys(FACINGS),
             // not 'still': that camera needs a hand-placed view and start, which the AI cannot do
@@ -463,12 +611,43 @@ export default function Studio() {
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.message || `The episode could not be written (${res.status}).`)
       setUndoShots(shots)
+      // characters the story brings in get their own tab (with the gender the story gives them)
+      const cast = [...look.cast]
+      const added = []
+      for (const c of data.cast || []) {
+        if (cast.length >= MAX_CAST || cast.some((m) => nameOf(m).toLowerCase() === String(c.name).toLowerCase())) continue
+        const used = new Set(cast.map((m) => m.id))
+        let n = cast.length + 1
+        while (used.has(`c${n}`)) n++
+        const m = validMember({ id: `c${n}`, name: c.name, gender: c.gender, pitch: 10 }, n - 1)
+        cast.push(m)
+        added.push(`${m.name} (${m.gender === 'female' ? 'she' : 'he'})`)
+      }
+      if (added.length) {
+        setLook((l) => ({ ...l, cast }))
+        // build them now, so the shot planner below already sees everyone
+        builtRef.current = JSON.stringify(cast.map((m) => [m.id, m.character]))
+        stageRef.current?.setCast(cast.map((m) => ({ id: m.id, config: m.character })))
+        watchCast(stageRef.current)
+      }
+      // the AI names the characters: turn the names into the cast's ids
+      const byName = (n) => cast.find((m) => nameOf(m).toLowerCase() === String(n || '').toLowerCase())?.id
+      const named = data.shots.map(({ who, with: others, ...s }) => {
+        if (cast.length < 2) return s
+        const id = byName(who) || cast[0].id
+        return { ...s, who: id, with: (others || []).map(byName).filter((w) => w && w !== id) }
+      })
       // check every shot's view on the map, and fix the ones that look at nothing
-      const plan = await planShots(stageRef.current, data.shots)
+      // (the new cast is not in "look" yet: name them from it)
+      const named2 = (id) => {
+        const m = cast.find((c) => c.id === id)
+        return m ? nameOf(m) : castName(id)
+      }
+      const plan = await planShots(stageRef.current, named, { review: reviewShots, nameOf: named2 })
       setShots(plan.shots)
       seek(0)
       setPlaying(true)
-      setEpisode({ state: 'done', title: data.title, message: `${data.shots.length} shots, ${totalSeconds(data.shots).toFixed(1)}s` })
+      setEpisode({ state: 'done', title: data.title, message: `${data.shots.length} shots, ${totalSeconds(data.shots).toFixed(1)}s${added.length ? `; new characters: ${added.join(', ')}` : ''}`, setting: data.settingNote || '' })
       setPlanNote(plan.checked ? { changes: plan.changes, undo: null } : null)
     } catch (error) {
       setEpisode({ state: 'error', message: error.message, title: '' })
@@ -580,6 +759,27 @@ export default function Studio() {
     }
   }
 
+  // The AI director watches every shot as it will look on the map, compares it
+  // with the script, and fixes what does not match or tell the story (and judges
+  // the walls the shot planner found: keep, another way, stop short, face the
+  // open street, or turn away first).
+  async function reviewShots(findings, story) {
+    const res = await fetch('/api/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ findings, story, backdrop: look.backdrop }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.message || 'The director could not review the shots.')
+    return data
+  }
+
+  // a cast member's name by id, for the director
+  const castName = (id) => {
+    const m = look.cast.find((c) => c.id === id)
+    return m ? nameOf(m) : id
+  }
+
   async function renderVideo() {
     const stage = stageRef.current
     if (!stage || renderingRef.current) return
@@ -588,26 +788,41 @@ export default function Studio() {
     finishPlacing()
     renderingRef.current = true
     playerRef.current.stop()
-    setRender({ state: 'rendering', phase: 'Getting ready…', progress: 0, url: '', error: '' })
-    const phase = (text, progress) => setRender((r) => ({ ...r, phase: text, ...(progress != null ? { progress } : {}) }))
+    setRender({ state: 'rendering', phase: 'Rendering', progress: 0, url: '', error: '' })
+    // one bar for the whole render: each phase fills its own stretch of it
+    const SPAN = {
+      'Rendering characters': [0, 0.03],
+      'Rendering backdrop': [0.03, 0.06],
+      'Rendering shot plan': [0.06, 0.16],
+      'Rendering sound': [0.16, 0.24],
+      'Rendering video': [0.24, 0.94],
+      'Rendering final mix': [0.94, 0.97],
+      'Rendering MP4': [0.97, 1],
+    }
+    const overall = (text, k = 0) => {
+      const [a, b] = SPAN[text] || [0, 0]
+      return a + (b - a) * Math.min(1, Math.max(0, k))
+    }
+    const phase = (text, k) => setRender((r) => ({ ...r, phase: text, part: k ?? 0, progress: Math.max(r.progress, overall(text, k ?? 0)) }))
 
     // Render at 2× and let ffmpeg scale down: smoother edges than MSAA alone.
     const ss = width * height > 1920 * 1080 ? 1 : 2
     stage.setSize(width * ss, height * ss, 1)
 
     try {
-      phase('Loading the character…')
-      await stage.chibi.ready // the sculpted head builds in the background
-      phase('Loading the backdrop…')
+      phase('Rendering characters')
+      await stage.castReady() // the sculpted heads build in the background
+      phase('Rendering backdrop')
       await stage.backdropReady() // a model backdrop (street) loads in the background
       // look at every shot on the map first; fix views of blank walls or nothing, then render
-      phase('Checking every shot…', 0)
-      const plan = await planShots(stage, shotsRef.current, { onProgress: (i, n) => phase('Checking every shot…', n ? i / n : 1) })
-      if (plan.changes.some((c) => !c.includes('left as it is'))) {
+      phase('Rendering shot plan', 0)
+      const plan = await planShots(stage, shotsRef.current, { review: reviewShots, nameOf: castName, onProgress: (i, n) => phase('Rendering shot plan', n ? i / n : 1) })
+      // only report what is new (the plan is the same as last time: nothing to say)
+      if (plan.checked && JSON.stringify(plan.shots) !== JSON.stringify(shotsRef.current)) {
         setPlanNote({ changes: plan.changes, undo: shotsRef.current })
         shotsRef.current = plan.shots
         setShots(plan.shots)
-      } else if (plan.checked) setPlanNote({ changes: plan.changes, undo: null })
+      } else if (plan.changes.some((c) => c.includes('left as it is'))) setPlanNote({ changes: plan.changes.filter((c) => c.includes('left as it is')), undo: null })
       const start = await fetch('/api/render/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -622,9 +837,9 @@ export default function Studio() {
       canvas.width = gl.width
       canvas.height = gl.height
       const g = canvas.getContext('2d')
-      phase('Preparing sound…')
+      phase('Rendering sound')
       const track = await getSoundtrack() // the voice, so subtitles match it in the video too
-      phase('Rendering video…', 0)
+      phase('Rendering video', 0)
       const opts = { ...overlayOptions(lookRef.current), captions: track.captions }
       let pending = null
       for (let i = 0; i < frames; i++) {
@@ -636,22 +851,22 @@ export default function Studio() {
         // Send the previous frame while this one is encoded; keep order.
         if (pending) await pending
         pending = sendFrame(info.id, i, blob)
-        if (i % 5 === 0) setRender((r) => ({ ...r, progress: i / frames }))
+        if (i % 5 === 0) phase('Rendering video', i / frames)
       }
       if (pending) await pending
 
       const { buffer } = await getSoundtrack()
       if (buffer && (sound.narrator || sound.effects || sound.music)) {
-        phase('Adding the sound…', 1)
+        phase('Rendering final mix', 0)
         const up = await fetch(`/api/render/${info.id}/audio`, { method: 'POST', body: encodeWav(buffer) })
         if (!up.ok) throw new Error((await up.json().catch(() => ({}))).message || 'Could not add the sound.')
       }
 
-      phase('Finishing the MP4…', 1)
+      phase('Rendering MP4', 0)
       const done = await fetch(`/api/render/${info.id}/finish`, { method: 'POST' })
       const result = await done.json()
       if (!done.ok) throw new Error(result.message || 'ffmpeg could not finish the video.')
-      setRender({ state: 'done', progress: 1, url: result.url, error: '', file: result.file })
+      setRender({ state: 'done', progress: 1, url: result.url, error: '', file: result.file, show: true })
     } catch (error) {
       setRender({ state: 'error', progress: 0, url: '', error: error.message })
     } finally {
@@ -661,6 +876,9 @@ export default function Studio() {
   }
 
   const rendering = render.state === 'rendering'
+  const writing = episode.state === 'working' // the AI writing the shots: the picture is covered until they arrive
+  // the picture is covered (and the video waits) until the episode, the backdrop and the sound are ready
+  coverRef.current = writing || castLoading || backdropLoading || soundState.state === 'building'
   barShownRef.current = barShown && !rendering && placingIdx == null
 
   return (
@@ -731,23 +949,43 @@ export default function Studio() {
             <button className="place-done" onClick={() => finishPlacing({ play: true })}>✓ Done &amp; play</button>
           </div>
         )}
-        {picBox && (rendering || backdropLoading || soundState.state === 'building') && (
-          <div className="status-overlay" style={{ left: picBox.left, top: picBox.top, width: picBox.width, height: picBox.height }}>
-            <div className={'status-card' + (rendering ? ' big' : '')}>
+        {picBox && render.state === 'done' && render.show && render.url && (
+          <div className="result-overlay" style={{ left: picBox.left, top: picBox.top, width: picBox.width, height: picBox.height }}>
+            <video src={render.url} controls autoPlay />
+            <button className="result-close" onClick={() => setRender((r) => ({ ...r, show: false }))} title="Back to the editor">
+              ✕ Back to editor
+            </button>
+          </div>
+        )}
+        {picBox && (rendering || writing || castLoading || backdropLoading || soundState.state === 'building') && (
+          <div className="status-overlay cover" style={{ left: picBox.left, top: picBox.top, width: picBox.width, height: picBox.height }}>
+            <div className="status-card big">
               <span className="status-spin" />
               <div>
                 <b>
-                  {rendering
-                    ? render.phase === 'Rendering video…'
-                      ? `Rendering video… ${Math.round(render.progress * 100)}%`
-                      : render.phase
-                    : backdropLoading
-                      ? 'Loading the backdrop…'
-                      : 'Preparing sound…'}
+                  {writing
+                    ? 'Writing the episode'
+                    : rendering
+                    ? `${render.phase} · ${Math.round(render.progress * 100)}%`
+                    : castLoading
+                      ? 'Rendering characters'
+                      : backdropLoading
+                      ? 'Rendering backdrop'
+                      : `Rendering sound · ${Math.round((soundState.progress || 0) * 100)}%`}
                 </b>
-                {rendering && (
+                {rendering && !writing && (
                   <div className="status-bar">
                     <div style={{ width: Math.round(render.progress * 100) + '%' }} />
+                  </div>
+                )}
+                {!rendering && !writing && !castLoading && !backdropLoading && (
+                  <div className="status-bar">
+                    <div style={{ width: Math.round((soundState.progress || 0) * 100) + '%' }} />
+                  </div>
+                )}
+                {(writing || ((castLoading || backdropLoading) && !rendering)) && (
+                  <div className="status-bar busy">
+                    <div />
                   </div>
                 )}
               </div>
@@ -791,18 +1029,37 @@ export default function Studio() {
               </button>
             )}
           </div>
+          {episode.state !== 'working' && (
+            <p className="episode-note place-note">
+              The story is written for the backdrop <b>{look.backdrop}</b>. To set it somewhere else, change the backdrop first.
+            </p>
+          )}
           {episode.state === 'done' && (
             <p className="episode-note">
               {episode.title ? <b>{episode.title}</b> : null} {episode.message}. Replaces the shot list; edit any shot below.
             </p>
           )}
+          {episode.state === 'done' && episode.setting && <p className="episode-note setting-note">Place: {episode.setting}</p>}
           {episode.state === 'error' && <p className="episode-note error">{episode.message}</p>}
         </section>
 
         <section className="shots">
           <h2>Shots</h2>
           {shots.map((s, i) => (
-            <div className="shot" key={i}>
+            <Group key={i}>
+            {!s.card && s.scene && s.scene !== storyOf(shots, i - 1).scene && (
+              <div className="story-scene">
+                Scene: {s.scene}
+                {s.plan && <small className="story-plan">{s.plan}</small>}
+              </div>
+            )}
+            {!s.card && s.beat && (s.beat !== storyOf(shots, i - 1).beat || s.scene !== storyOf(shots, i - 1).scene) && (
+              <div className="story-beat">
+                Beat {beatNumber(shots, i)}: {s.beat}
+                {s.part && <span className={'story-part part-' + s.part}>{s.part}</span>}
+              </div>
+            )}
+            <div className="shot">
               <div className="shot-head">
                 <button className="link" onClick={() => jumpToShot(i)} title="Jump here">
                   {i + 1}
@@ -827,7 +1084,7 @@ export default function Studio() {
                   text
                 </label>
                 {!s.card && (
-                  <label className="check" title={`${look.name || DEFAULT_NAME} says the line; the narrator adds who said it only when needed`}>
+                  <label className="check" title={`${nameOf(memberOf(look.cast, s))} says the line in their own voice; the narrator adds who said it only when needed`}>
                     <input type="checkbox" checked={!!s.talk} onChange={(e) => updateShot(i, { talk: e.target.checked })} />
                     talk
                   </label>
@@ -845,9 +1102,17 @@ export default function Studio() {
               </div>
               {s.card ? (
                 <label className="line">
-                  <span>Text card ({LANGS[sound.lang]}): words on black, no picture</span>
+                  <span>
+                    Text card ({LANGS[sound.lang]}): words on black, no picture ·{' '}
+                    <select value={s.kind || 'curiosity'} onChange={(e) => updateShot(i, { kind: e.target.value })} title="Why the card is there">
+                      <option value="cliffhanger">cliffhanger</option>
+                      <option value="curiosity">curiosity</option>
+                      <option value="plan">plan (a list: one item per line)</option>
+                      <option value="time">time</option>
+                    </select>
+                  </span>
                   <textarea
-                    rows={2}
+                    rows={s.kind === 'plan' ? 5 : 2}
                     value={s.text?.[sound.lang] || ''}
                     placeholder="e.g. Ano ang narinig niya?"
                     onChange={(e) => updateShot(i, { text: { ...s.text, [sound.lang]: e.target.value } })}
@@ -855,11 +1120,67 @@ export default function Studio() {
                 </label>
               ) : (
               <>
+              {look.cast.length > 1 && (
+                <div className="cast-row">
+                  <label className="select">
+                    <span>About</span>
+                    <select value={whoOf(s, look.cast)} onChange={(e) => updateShot(i, { who: e.target.value, with: (s.with || []).filter((w) => w !== e.target.value) })}>
+                      {look.cast.map((m) => (
+                        <option key={m.id} value={m.id}>{nameOf(m)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <span className="cast-with" title="Who else is in the shot: they stand beside, or walk along">
+                    with
+                    {look.cast.filter((m) => m.id !== whoOf(s, look.cast)).map((m) => (
+                      <label key={m.id} className="check">
+                        <input
+                          type="checkbox"
+                          checked={(s.with || []).includes(m.id)}
+                          onChange={(e) => updateShot(i, { with: e.target.checked ? [...(s.with || []), m.id] : (s.with || []).filter((w) => w !== m.id) })}
+                        />
+                        {nameOf(m)}
+                      </label>
+                    ))}
+                  </span>
+                  {(s.with || []).length > 0 && (
+                    <label className="select" title="Together side by side, or they see each other from a distance (across the street, or far away at the end of it) and look at each other">
+                      <select value={s.apart === 'far' ? 'far' : s.apart ? 'apart' : ''} onChange={(e) => updateShot(i, { apart: e.target.value === 'far' ? 'far' : !!e.target.value })}>
+                        <option value="">together</option>
+                        <option value="apart">apart (~6 m)</option>
+                        <option value="far">far (~20 m)</option>
+                      </select>
+                    </label>
+                  )}
+                  {(s.with || []).length > 0 && (
+                    <Select label="Their face" value={s.otherFace || 'neutral'} options={Object.keys(EXPRESSIONS)} onChange={(v) => updateShot(i, { otherFace: v })} />
+                  )}
+                </div>
+              )}
               <div className="shot-grid">
+                <label className="select" title="The story beat this shot films: one small story event (one beat can take several shots)">
+                  <span>Beat</span>
+                  <input value={s.beat || ''} placeholder="e.g. He notices a silhouette" onChange={(e) => updateShot(i, { beat: e.target.value || undefined })} />
+                </label>
+                <Select label="Part" value={s.part || 'setup'} options={PARTS} title={PART_HELP} onChange={(v) => updateShot(i, { part: v })} />
                 <Select label="Action" value={s.action} options={ACTIONS} onChange={(v) => updateShot(i, { action: v })} />
                 <Select label="Face" value={s.expression} options={Object.keys(EXPRESSIONS)} onChange={(v) => updateShot(i, { expression: v })} />
+                <label className="select" title="Sound effects for this shot, comma-separated (e.g. long wind, door creak). Lasting sounds like wind or rain play under the shot; others play once. The files come from sound/sfx (see Narrator & sound).">
+                  <span>Sound effects</span>
+                  <input
+                    key={`sfx-${i}-${(s.sfx || []).join('|')}`}
+                    defaultValue={(s.sfx || []).join(', ')}
+                    placeholder="e.g. long wind"
+                    onBlur={(e) => {
+                      const list = [...new Set(e.target.value.split(',').map((n) => n.toLowerCase().replace(/\s+/g, ' ').trim()).filter((n) => n.length >= 2))].slice(0, 3)
+                      if (list.join('|') !== (s.sfx || []).join('|')) updateShot(i, { sfx: list.length ? list : undefined })
+                    }}
+                    onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                  />
+                </label>
+                <Select label="Eyes" value={s.eyes || 'normal'} options={EYES} title="Slowly open (waking up, coming to) or close (falling asleep, fainting) over the shot" onChange={(v) => updateShot(i, v === 'normal' ? { eyes: undefined } : { eyes: v })} />
                 <Select label="Facing" value={s.facing} options={Object.keys(FACINGS)} onChange={(v) => updateShot(i, { facing: v })} />
-                <Select label="Camera" value={s.camera} options={CAMERAS} onChange={(v) => updateShot(i, { camera: v })} />
+                <Select label="Camera" value={s.camera} options={CAMERAS} title={CAMERA_HELP} onChange={(v) => updateShot(i, { camera: v })} />
                 <Select
                   label="Camera effect"
                   value={s.camera === 'pov' ? 'none' : s.move || 'none'}
@@ -876,6 +1197,12 @@ export default function Studio() {
                   title="Swing the camera round him, e.g. to film down the street instead of at a wall"
                   onChange={(v) => updateShot(i, { orbit: ORBIT_NAMES[v] })}
                 />
+                {BIG_MAPS.has(look.backdrop) && (
+                  <label className="select" title="Where on the map this happens. Shots with the same name are in the same place; a new name cuts to another part of the town.">
+                    <span>Place</span>
+                    <input type="text" maxLength={40} value={s.place || ''} placeholder="e.g. plaza" onChange={(e) => updateShot(i, { place: e.target.value })} />
+                  </label>
+                )}
                 <Select label="Light" value={s.light || 'normal'} options={Object.keys(LIGHTS)} onChange={(v) => updateShot(i, { light: v })} />
                 <Select label="Grade" value={s.grade || DEFAULT_GRADE} options={GRADES} onChange={(v) => updateShot(i, { grade: v })} />
               </div>
@@ -904,18 +1231,32 @@ export default function Studio() {
                 </div>
               )}
               <label className="line">
-                <span>Narrator ({LANGS[sound.lang]})</span>
+                <span>
+                  {s.talk ? `${nameOf(memberOf(look.cast, s))}'s line` : 'Narrator'} ({LANGS[sound.lang]}) ·{' '}
+                  <select
+                    value={TONES.includes(s.tone) ? s.tone : ''}
+                    disabled={sound.mood !== 'auto'}
+                    title={sound.mood !== 'auto' ? 'The narrator emotion is set to one for all lines (Narrator & sound)' : 'How this line is said'}
+                    onChange={(e) => updateShot(i, { tone: e.target.value || undefined })}
+                  >
+                    <option value="">emotion: auto ({toneFor({ ...s, tone: undefined }, s.talk, 'auto')})</option>
+                    {TONES.map((k) => (
+                      <option key={k} value={k}>{MOODS[k]}</option>
+                    ))}
+                  </select>
+                </span>
                 <textarea
                   rows={2}
                   value={s.narration?.[sound.lang] || ''}
                   placeholder="(no line)"
                   onChange={(e) => updateShot(i, { narration: { ...s.narration, [sound.lang]: e.target.value } })}
                 />
-                {s.talk && s.narration?.[sound.lang]?.trim() && <small className="said">Heard as: {spokenLine(shots, i, sound.lang, { name: look.name || DEFAULT_NAME, gender: look.gender || 'male' })}</small>}
+                {s.talk && s.narration?.[sound.lang]?.trim() && <small className="said">Heard as: {spokenLine(shots, i, sound.lang, { cast: castInfo(look.cast) })}</small>}
               </label>
               </>
               )}
             </div>
+            </Group>
           ))}
           {planNote && (
             <div className="plan-note">
@@ -966,7 +1307,7 @@ export default function Studio() {
               </select>
             </label>
             <label className="select">
-              <span>Voice</span>
+              <span>Narrator voice</span>
               <select value={sound.voice[sound.lang]} onChange={(e) => setSound({ voice: { ...sound.voice, [sound.lang]: e.target.value } })}>
                 {VOICES[sound.lang].map(([k, v]) => (
                   <option key={k} value={k}>{v}</option>
@@ -1012,8 +1353,9 @@ export default function Studio() {
           </label>
           <label className="check">
             <input type="checkbox" checked={sound.effects} onChange={(e) => setSound({ effects: e.target.checked })} />
-            Sound effects (footsteps on {surfaceOf(look.backdrop)}{look.backdrop === 'filipino night' ? ', night insects, frogs, owl, tuko, breeze' : ''})
+            Sound effects (footsteps on {surfaceOf(look.backdrop)}{look.backdrop === 'filipino night' ? ', night insects, frogs, owl, tuko, breeze' : ''}, and the script's effects below)
           </label>
+          <ScriptEffects shots={shots} lib={sfxLib} onCheck={checkSfx} />
           {voiceReady === false && (
             <p className="error">
               The narrator voices are not ready. Start the studio with npm run studio, then try again.
@@ -1028,28 +1370,59 @@ export default function Studio() {
         </section>
 
         <section>
-          <h2>Character</h2>
+          <h2>Characters</h2>
+          <div className="cast-tabs" role="tablist">
+            {look.cast.map((m, k) => (
+              <button key={m.id} role="tab" aria-selected={k === castTab} className={k === castTab ? 'cast-tab on' : 'cast-tab'} onClick={() => setTab(k)}>
+                <i style={{ '--c': m.character.top }} />
+                {nameOf(m)}
+              </button>
+            ))}
+            {look.cast.length < MAX_CAST && (
+              <button className="cast-tab add" onClick={addMember} title="Add a character">
+                + Add
+              </button>
+            )}
+          </div>
           <div className="name-row">
             <label className="line name-field">
               <span>Name</span>
-              <input type="text" maxLength={30} value={look.name ?? DEFAULT_NAME} onChange={(e) => setLook((l) => ({ ...l, name: e.target.value }))} />
+              <input type="text" maxLength={30} value={member.name ?? DEFAULT_NAME} onChange={(e) => setMember({ name: e.target.value })} />
             </label>
             <label className="select">
               <span>Is a</span>
-              <select value={look.gender || 'male'} onChange={(e) => setLook((l) => ({ ...l, gender: e.target.value }))}>
+              <select value={member.gender} onChange={(e) => setGender(e.target.value)}>
                 <option value="male">he (boy)</option>
                 <option value="female">she (girl)</option>
               </select>
             </label>
           </div>
+          <div className="shot-grid">
+            <label className="select">
+              <span>Voice ({LANGS[sound.lang]})</span>
+              <select value={member.voice[sound.lang]} onChange={(e) => setMember({ voice: { ...member.voice, [sound.lang]: e.target.value } })}>
+                {VOICES[sound.lang].map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+            </label>
+            <label className="select">
+              <span>Voice pitch</span>
+              <select value={String(member.pitch)} onChange={(e) => setMember({ pitch: clampPitch(e.target.value) })}>
+                {Object.entries(PITCHES).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+            </label>
+          </div>
           <small className="said">
-            When {look.gender === 'female' ? 'she' : 'he'} speaks, the narrator says who: "{look.name || DEFAULT_NAME} said" the first time, "
-            {look.gender === 'female' ? 'she' : 'he'} said" after that, and nothing when the lines follow each other.
+            {nameOf(member)} says the shots marked "talk" in this voice, in every shot. The narrator says who spoke: "{nameOf(member)} said" the first time
+            or when someone else spoke last, "{member.gender === 'female' ? 'she' : 'he'} said" after that.
           </small>
           <div className="shot-grid">
             <label className="select">
               <span>Hat</span>
-              <select value={look.character.hat || 'none'} onChange={(e) => setChar({ hat: e.target.value })}>
+              <select value={member.character.hat || 'none'} onChange={(e) => setChar({ hat: e.target.value })}>
                 {HAT_STYLES.map((c) => (
                   <option key={c} value={c}>{HAT_LABELS[c]}</option>
                 ))}
@@ -1057,7 +1430,7 @@ export default function Studio() {
             </label>
             <label className="select">
               <span>Clothes</span>
-              <select value={look.character.topStyle || 'sweater'} onChange={(e) => setChar({ topStyle: e.target.value })}>
+              <select value={member.character.topStyle || 'sweater'} onChange={(e) => setChar({ topStyle: e.target.value })}>
                 {TOP_STYLES.map((c) => (
                   <option key={c} value={c}>{TOP_LABELS[c]}</option>
                 ))}
@@ -1065,8 +1438,8 @@ export default function Studio() {
             </label>
             <label className="select">
               <span>Hair style</span>
-              <select value={look.character.hairCut || 'messy'} onChange={(e) => setChar({ hairCut: e.target.value })}>
-                {HAIR_CUTS.map((c) => (
+              <select value={member.character.hairCut || 'messy'} onChange={(e) => setChar({ hairCut: e.target.value })}>
+                {hairCutsFor(member.gender, member.character.hairCut).map((c) => (
                   <option key={c} value={c}>{HAIR_CUT_LABELS[c]}</option>
                 ))}
               </select>
@@ -1077,7 +1450,7 @@ export default function Studio() {
             {Object.entries(HAIR_COLORS).map(([name, c]) => (
               <button
                 key={name}
-                className={look.character.hair === c ? 'chip on' : 'chip'}
+                className={member.character.hair === c ? 'chip on' : 'chip'}
                 style={{ '--c': c }}
                 title={name}
                 aria-label={`Hair color ${name}`}
@@ -1091,15 +1464,20 @@ export default function Studio() {
           <div className="swatches">
             {[['skin', 'Skin'], ['hair', 'Hair'], ['eyes', 'Eyes'], ['hatColor', 'Cap'], ['top', 'Top'], ['bottom', 'Bottom'], ['shoes', 'Shoes']].map(([k, label]) => (
               <label key={k} className="swatch">
-                <input type="color" value={look.character[k]} onChange={(e) => setChar({ [k]: e.target.value })} />
+                <input type="color" value={member.character[k]} onChange={(e) => setChar({ [k]: e.target.value })} />
                 {label}
               </label>
             ))}
           </div>
           <label className="check">
-            <input type="checkbox" checked={!!look.character.glasses} onChange={(e) => setChar({ glasses: e.target.checked })} />
+            <input type="checkbox" checked={!!member.character.glasses} onChange={(e) => setChar({ glasses: e.target.checked })} />
             Glasses
           </label>
+          {look.cast.length > 1 && (
+            <button className="link danger" onClick={() => removeMember(castTab)}>
+              Remove {nameOf(member)}
+            </button>
+          )}
         </section>
 
         <section>
@@ -1144,7 +1522,11 @@ export default function Studio() {
           {render.state === 'error' && <p className="error">{render.error}</p>}
           {render.state === 'done' && (
             <div className="result">
-              <video src={render.url} controls loop />
+              {!render.show && (
+                <button className="ghost" onClick={() => setRender((r) => ({ ...r, show: true }))}>
+                  ▶ Watch the video
+                </button>
+              )}
               <a href={render.url} download={render.file}>Download {render.file}</a>
               <small>Saved in video-threejs/renders/</small>
             </div>
@@ -1155,6 +1537,43 @@ export default function Studio() {
     </div>
   )
 }
+
+const PARTS = ['setup', 'curiosity', 'rising', 'climax', 'cliffhanger']
+const PART_HELP = [
+  'Where this beat sits in the episode; it sets the pacing:',
+  'setup: calm, long shots, wide then full, no cuts.',
+  'curiosity: something is off; a cut to a close-up, then what he sees.',
+  'rising: shorter shots, tighter, darker, shakier.',
+  'climax: the fastest; short shots, hard cuts, shaky.',
+  'cliffhanger: the sudden stop; a held close-up or POV, then the card.',
+].join('\n')
+// the scene and beat in force at shot i (cards keep the ones before them)
+function storyOf(shots, i) {
+  for (let k = i; k >= 0; k--) if (!shots[k].card) return { scene: shots[k].scene, beat: shots[k].beat }
+  return {}
+}
+// beats are numbered within their scene
+function beatNumber(shots, i) {
+  let n = 0
+  let beat = null
+  const scene = shots[i].scene
+  for (let k = 0; k <= i; k++) {
+    const s = shots[k]
+    if (s.card || s.scene !== scene) continue
+    if (s.beat !== beat) (n++, (beat = s.beat))
+  }
+  return n
+}
+
+const CAMERA_HELP = [
+  'full: head to toe. Starting to walk or run, two characters meeting, a fall, a fight, an escape, introducing a character.',
+  'close: the face. Fear, noticing something, crying, smiling, anger, a line that matters.',
+  'wide: the place. Opening a scene or a new place, walking alone, an isolated spot, several characters.',
+  'low: looking up. A villain, monster or mysterious figure, a threat coming closer, standing triumphant.',
+  'high: looking down. Hurt or lying down, chased, trapped, helpless.',
+  'birds eye: straight down. Lost, a big place from above, the distance to the danger.',
+  'pov: through his eyes. Discovering something, looking into the dark, searching, running away.',
+].join('\n')
 
 function Select({ label, value, options, onChange, disabled = false, title }) {
   return (
@@ -1168,5 +1587,63 @@ function Select({ label, value, options, onChange, disabled = false, title }) {
         ))}
       </select>
     </label>
+  )
+}
+
+// The sound effects the script asks for: the file each one uses, or, when there
+// is none in sound/sfx yet, what to save and where to look for it. Nothing is
+// downloaded by the studio: the user picks the sound and checks its licence.
+function ScriptEffects({ shots, lib, onCheck }) {
+  const list = effectsOf(shots)
+  if (!list.length) return null
+  const missing = list.filter((fx) => !matchEffect(fx.name, lib.files)).length
+  return (
+    <div className="sfx-list">
+      <div className="sfx-head">
+        <span>
+          Sound effects in the script{missing ? ` (${missing} missing)` : ''}
+        </span>
+        <button type="button" className="ghost" onClick={onCheck} title="Look in the sound effects folder again (after you add a file)">
+          Check again
+        </button>
+      </div>
+      <ul>
+        {list.map((fx) => {
+          const file = matchEffect(fx.name, lib.files)
+          return (
+            <li key={fx.name} className={file ? 'found' : 'missing'}>
+              <b>{fx.name}</b>
+              <small>
+                {' '}
+                shot{fx.shots.length > 1 ? 's' : ''} {fx.shots.map((i) => i + 1).join(', ')} · {isAmbience(fx.name) ? 'plays under the shot' : 'plays once'}
+              </small>
+              {file ? (
+                <div className="sfx-file">✓ {file}</div>
+              ) : (
+                <div className="sfx-missing">
+                  Missing: save it as <code>{slugOf(fx.name)}.mp3</code> in <code>{lib.dir || 'sound/sfx'}</code>. Find one on{' '}
+                  {searchLinks(fx.name).map((l, k) => (
+                    <Group key={l.site}>
+                      {k ? ' or ' : ''}
+                      <a href={l.url} target="_blank" rel="noopener noreferrer">
+                        {l.site}
+                      </a>
+                    </Group>
+                  ))}
+                  .
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {missing > 0 && (
+        <small className="said">
+          Check the licence before you download: the Pixabay content licence, or Freesound sounds marked CC0, need no credit. Freesound
+          "Attribution" (CC BY) sounds need the author credited in the video description, and "NonCommercial" ones may not be used in
+          paid or client work. A file named with the effect's words (e.g. wind-howling.mp3) is found too.
+        </small>
+      )}
+    </div>
   )
 }

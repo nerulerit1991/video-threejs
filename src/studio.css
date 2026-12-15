@@ -886,3 +886,157 @@ progress {
   display: flex;
   gap: 8px;
 }
+
+/* character tabs */
+.cast-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.cast-tab {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line, #3a3442);
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.cast-tab i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 1px rgba(255,255,255,.25); }
+.cast-tab.on { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.45); font-weight: 600; }
+.cast-tab.add { opacity: .75; border-style: dashed; }
+.cast-tab:hover { border-color: rgba(255,255,255,.45); }
+.link.danger { color: #ff8a80; margin-top: 8px; }
+
+/* who a shot is about, and who else is in it */
+.cast-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 6px 0 4px; }
+.cast-row .select { min-width: 120px; }
+.cast-with { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .85em; opacity: .9; padding-bottom: 6px; }
+
+/* while rendering the picture is covered: only the status and the bar */
+.status-overlay.cover {
+  background: #0d0a12;
+  pointer-events: auto;
+}
+.status-overlay.cover .status-card.big {
+  min-width: 360px;
+  background: transparent;
+}
+.result-overlay {
+  position: absolute;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  background: #000;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.result-overlay video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.result-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(16, 12, 22, 0.78);
+  color: #fff;
+  cursor: pointer;
+}
+
+/* no percentage known (the AI writing): a stripe sliding along */
+.status-bar.busy div {
+  width: 35%;
+  animation: status-busy 1.3s ease-in-out infinite;
+}
+@keyframes status-busy {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(290%);
+  }
+}
+
+/* the story above the shots: scene, then each beat (one story event, one or more shots) */
+.story-scene {
+  margin: 14px 0 4px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(180, 140, 255, 0.16);
+  color: #e6dcff;
+  font-weight: 700;
+  font-size: 13.5px;
+}
+.story-beat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px 6px;
+  color: #cfc6dd;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.story-part {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.1);
+}
+.part-curiosity { background: rgba(120, 170, 255, 0.25); }
+.part-rising { background: rgba(255, 180, 90, 0.25); }
+.part-climax { background: rgba(255, 90, 90, 0.3); }
+.part-cliffhanger { background: rgba(180, 140, 255, 0.3); }
+
+.story-plan {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+  font-size: 11px;
+  opacity: 0.75;
+  line-height: 1.35;
+}
+
+.episode-note.place-note {
+  opacity: 0.7;
+}
+.episode-note.setting-note {
+  border-left: 3px solid #e0a83a;
+  padding-left: 8px;
+}
+
+.sfx-list {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.08);
+  font-size: 12px;
+}
+.sfx-list .sfx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+.sfx-list ul {
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+}
+.sfx-list li {
+  padding: 5px 0;
+  border-top: 1px solid rgba(127, 127, 127, 0.18);
+  line-height: 1.4;
+}
+.sfx-list li small {
+  opacity: 0.7;
+}
+.sfx-list .sfx-file {
+  color: #2e9b5f;
+}
+.sfx-list .sfx-missing {
+  color: #c27a12;
+}
+.sfx-list code {
+  font-size: 11px;
+  word-break: break-all;
+}

@@ -24,6 +24,7 @@ export const isVoice = (lang, voice) => VOICES[lang].some(([k]) => k === voice)
 
 // How the line is said. Each mood changes the speed, the pitch and the loudness.
 export const MOODS = {
+  auto: 'Per line (from the story)',
   story: 'Storytelling (natural)',
   warm: 'Warm and gentle',
   calm: 'Calm and slow',
@@ -31,6 +32,26 @@ export const MOODS = {
   excited: 'Excited',
   sad: 'Sad',
   scary: 'Scary',
+  mysterious: 'Mysterious',
+  tense: 'Tense',
+  urgent: 'Urgent',
+  whisper: 'Whisper',
+  angry: 'Angry',
+}
+// the tones a single line can have (all but "auto")
+export const TONES = Object.keys(MOODS).filter((k) => k !== 'auto')
+
+// The emotion of one line, when the narrator setting is "Per line": the tone the
+// AI gave it; else a character's line follows their face, and the narrator's
+// follows where the story is (calm at the start, urgent at the climax).
+const FACE_TONE = { neutral: 'story', happy: 'happy', surprised: 'excited', sad: 'sad', crying: 'sad', fear: 'urgent', grumpy: 'angry' }
+const PART_TONE = { setup: 'story', curiosity: 'mysterious', rising: 'tense', climax: 'urgent', cliffhanger: 'mysterious' }
+const NARRATOR_FACE = { fear: 'tense', sad: 'sad', crying: 'sad', happy: 'warm' }
+export function toneFor(shot, talk, setting = 'auto') {
+  if (setting && setting !== 'auto') return setting // one emotion for everything, as chosen
+  if (TONES.includes(shot?.tone)) return shot.tone
+  if (talk) return FACE_TONE[shot?.expression] || 'story'
+  return PART_TONE[shot?.part] || NARRATOR_FACE[shot?.expression] || 'story'
 }
 
 // The silence between phrases. Short stops of a comma, longer stops of a period.
@@ -52,14 +73,14 @@ export const LINE_DELAY = 0.25 // seconds after the shot starts
 const cache = new Map()
 let decoder = null
 
-async function fetchOnce(lang, voice, text, speed, mood, pause) {
-  const key = JSON.stringify([lang, voice, text, speed.toFixed(2), mood, pause])
+async function fetchOnce(lang, voice, text, speed, mood, pause, pitch = 0) {
+  const key = JSON.stringify([lang, voice, text, speed.toFixed(2), mood, pause, pitch])
   if (cache.has(key)) return cache.get(key)
   const p = (async () => {
     const res = await fetch('/api/narrate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lang, voice, text, speed, mood, pause }),
+      body: JSON.stringify({ lang, voice, text, speed, mood, pause, pitch }),
     })
     if (!res.ok) {
       const info = await res.json().catch(() => ({}))
@@ -75,11 +96,12 @@ async function fetchOnce(lang, voice, text, speed, mood, pause) {
 
 // A spoken line that fits in `room` seconds: said a little faster if needed (at most 25 %).
 // The mood sets the emotion and the pause length sets the silences between phrases.
-export async function speakLine(lang, voice, text, room, mood = 'story', pause = 'normal') {
-  let buf = await fetchOnce(lang, voice, text, 1, mood, pause)
+// pitch: a character's own voice pitch in Hz (0 = as the voice is).
+export async function speakLine(lang, voice, text, room, mood = 'story', pause = 'normal', pitch = 0) {
+  let buf = await fetchOnce(lang, voice, text, 1, mood, pause, pitch)
   if (buf.duration > room && room > 0.5) {
     const speed = Math.min(1.25, (buf.duration / room) * 1.04)
-    buf = await fetchOnce(lang, voice, text, Math.round(speed * 20) / 20, mood, pause)
+    buf = await fetchOnce(lang, voice, text, Math.round(speed * 20) / 20, mood, pause, pitch)
   }
   return buf
 }

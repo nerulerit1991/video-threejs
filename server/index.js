@@ -38,10 +38,10 @@ const server = createServer(async (req, res) => {
     if (pathname.startsWith('/api/narrate')) {
       if (await handleNarrate(req, res, pathname)) return
     }
-    if (pathname === '/api/episode') {
+    if (pathname === '/api/episode' || pathname === '/api/review') {
       if (await handleEpisode(req, res, pathname)) return
     }
-    if (pathname === '/api/music' || pathname.startsWith('/api/music/')) {
+    if (pathname === '/api/music' || pathname.startsWith('/api/music/') || pathname === '/api/sfx' || pathname.startsWith('/api/sfx/')) {
       if (await handleMusic(req, res, pathname)) return
     }
     if (req.method === 'GET' && pathname === '/api/health') {

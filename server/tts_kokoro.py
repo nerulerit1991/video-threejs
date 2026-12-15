@@ -35,6 +35,9 @@ def speak(text, voice, speed, out):
 
 
 def main():
+    # the app sends UTF-8 ("…", "—", "ñ"); never read it as the Windows code page
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         line = line.strip()
         if not line:

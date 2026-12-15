@@ -31,14 +31,19 @@ export const VOICES = {
   ],
 }
 
-export const MOODS = ['story', 'warm', 'calm', 'happy', 'excited', 'sad', 'scary']
+export const MOODS = ['story', 'warm', 'calm', 'happy', 'excited', 'sad', 'scary', 'mysterious', 'tense', 'urgent', 'whisper', 'angry']
 export const PAUSES = ['short', 'normal', 'long']
 
 // One Python worker per engine (each one loads once, then answers in order).
 const workers = new Map()
 function pythonWorker(script, label) {
   if (workers.has(script)) return workers.get(script)
-  const proc = spawn(PYTHON, [path.join(here, script)], { stdio: ['pipe', 'pipe', 'pipe'] })
+  // UTF-8 both ways: on Windows Python would read the pipe as cp1252, turning
+  // "…" into "â€¦", which the voice reads out loud as "euro"
+  const proc = spawn(PYTHON, [path.join(here, script)], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+  })
   const waiting = []
   let buf = ''
   let log = ''
@@ -67,10 +72,10 @@ function pythonWorker(script, label) {
   proc.on('close', (code) => fail(`${label} stopped (${code}): ${log.trim().split('\n').pop() || ''}`))
   proc.stdin.on('error', () => {})
   const worker = {
-    say(text, voice, speed, mood, pause, out) {
+    say(text, voice, speed, mood, pause, out, pitch = 0) {
       return new Promise((resolve, reject) => {
         waiting.push({ resolve, reject })
-        proc.stdin.write(JSON.stringify({ text, voice, speed, mood, pause, out }) + '\n')
+        proc.stdin.write(JSON.stringify({ text, voice, speed, mood, pause, pitch, out }) + '\n')
       })
     },
   }
@@ -78,8 +83,8 @@ function pythonWorker(script, label) {
   return worker
 }
 
-const edge = (text, voice, speed, mood, pause, out) =>
-  pythonWorker('tts_edge.py', 'Edge speech').say(text, voice, speed, mood, pause, out)
+const edge = (text, voice, speed, mood, pause, out, pitch = 0) =>
+  pythonWorker('tts_edge.py', 'Edge speech').say(text, voice, speed, mood, pause, out, pitch)
 const kokoro = (text, voice, speed, out) => pythonWorker('tts_kokoro.py', 'Kokoro').say(text, voice, speed, out)
 
 export function createNarrateRoutes(root, sendJson) {
@@ -98,20 +103,22 @@ export function createNarrateRoutes(root, sendJson) {
     const speed = Math.min(1.5, Math.max(0.7, Number(body.speed) || 1))
     const mood = MOODS.includes(body.mood) ? body.mood : 'story'
     const pause = PAUSES.includes(body.pause) ? body.pause : 'normal'
+    // a character's own pitch, in Hz (the narrator: 0)
+    const pitch = Math.round(Math.min(40, Math.max(-20, Number(body.pitch) || 0)))
     if (!VOICES[lang].includes(voice)) return sendJson(res, 400, { error: 'bad_voice', message: 'Unknown voice.' })
     if (!text) return sendJson(res, 400, { error: 'no_text', message: 'Nothing to say.' })
 
     await mkdir(cacheDir, { recursive: true })
     // The version is part of the key: a change in how a line is spoken makes a new file,
     // so an old recording can never be played again.
-    const hash = createHash('sha1').update(JSON.stringify(['edge4', lang, voice, speed.toFixed(2), mood, pause, text])).digest('hex')
+    const hash = createHash('sha1').update(JSON.stringify(pitch ? ['edge7', lang, voice, speed.toFixed(2), mood, pause, text, pitch] : ['edge7', lang, voice, speed.toFixed(2), mood, pause, text])).digest('hex')
     const file = path.join(cacheDir, `${hash}.wav`)
     try {
       await stat(file)
     } catch {
       let tmp = `${file}.${process.pid}.tmp.wav`
       try {
-        await edge(text, voice, speed, mood, pause, tmp)
+        await edge(text, voice, speed, mood, pause, tmp, pitch)
       } catch (error) {
         // English can still be said offline; Tagalog has no offline voice.
         if (lang !== 'en') return sendJson(res, 502, { error: 'tts_failed', message: `${error.message} Check your internet connection.` })

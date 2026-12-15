@@ -1,7 +1,7 @@
 """Natural narrator voices with Microsoft Edge speech (edge-tts), free and key-free.
 
 Runs as a long-lived worker: reads one JSON request per line on stdin,
-{"text", "voice", "speed", "mood", "pause", "out"}, writes a mono 24 kHz WAV,
+{"text", "voice", "speed", "mood", "pause", "pitch", "out"}, writes a mono 24 kHz WAV,
 and answers one JSON line on stdout: {"ok": true} or {"ok": false, "error": "..."}.
 
 A line is said one phrase at a time, so we control two things a plain read
@@ -38,24 +38,31 @@ RATE = 24000
 TIMEOUT = 45  # seconds per phrase
 
 # mood: reading rate (%), pitch (Hz), loudness (%)
+# A storyteller is not slow: he keeps the story moving and changes his voice
+# with the moment (each line gets its own mood, see toneFor in the app).
 MOODS = {
-    "story": dict(rate=-6, pitch=-1, volume=0),  # a storyteller: calm and clear
+    "story": dict(rate=-2, pitch=0, volume=0),  # telling a story: clear, alive, moving on
     "warm": dict(rate=-4, pitch=2, volume=0),
-    "calm": dict(rate=-12, pitch=-2, volume=-6),
+    "calm": dict(rate=-10, pitch=-2, volume=-6),
     "happy": dict(rate=6, pitch=6, volume=2),
     "excited": dict(rate=14, pitch=10, volume=6),
-    "sad": dict(rate=-16, pitch=-4, volume=-6),
-    "scary": dict(rate=-14, pitch=-6, volume=-4),
+    "sad": dict(rate=-14, pitch=-4, volume=-6),
+    "scary": dict(rate=-12, pitch=-6, volume=-4),
+    "mysterious": dict(rate=-8, pitch=-5, volume=-6),  # leaning in, lower, slower
+    "tense": dict(rate=-4, pitch=-3, volume=-2),  # holding the breath
+    "urgent": dict(rate=16, pitch=5, volume=6),  # running, danger: fast and loud
+    "whisper": dict(rate=-8, pitch=-4, volume=-22),
+    "angry": dict(rate=8, pitch=2, volume=8),
 }
 
-# how long to wait after a phrase, in milliseconds
-# (kept short: a longer gap sounds like the narrator lost his place)
-PAUSES = {".": 220, "!": 240, "?": 260, "…": 420, "—": 200}
-BREATH = 600  # a new line in the text
+# Pauses only where the text asks for one: "…" (a held breath, for drama),
+# "—" (a short break) and a new line. Sentences inside a line are read in one
+# go, so the voice flows and breathes between them by itself.
+PAUSES = {"…": 320, "—": 150}
+BREATH = 380  # a new line in the text
 
-# A phrase is a sentence (commas stay inside it), then the marks that end it.
-# A new line is a break.
-SPLIT = re.compile(r"([^…—.!?\n]+)([…—.!?]*)|(\n)")
+# A phrase runs to the next "…", "—" or new line (full stops stay inside it).
+SPLIT = re.compile(r"([^…—\n]+)([…—]*)|(\n)")
 MAX_PARTS = 60
 
 
@@ -81,12 +88,13 @@ def scale(pause):
 def phrases(text):
     """Split the text into phrases, each with the pause that follows it (ms).
 
-    The phrase keeps "." "!" "?" (the voice needs them to end the sentence
-    well). The pause marks "…" and "—" are cut out of it: the silence is ours.
+    A phrase keeps its sentences and their "." "!" "?" (the voice reads them
+    together, naturally). The pause marks "…" and "—" are cut out: the silence
+    after them is ours, and only there.
     """
     parts = []
     for m in SPLIT.finditer(normalize(text)):
-        if m.group(3):  # a new line: a full breath
+        if m.group(3):  # a new line: a breath
             if parts:
                 parts[-1]["pause"] = max(parts[-1]["pause"], BREATH)
             continue
@@ -97,20 +105,8 @@ def phrases(text):
             if parts:  # a mark on its own only lengthens the last pause
                 parts[-1]["pause"] = max(parts[-1]["pause"], pause)
             continue
-        end = marks[-1] if marks else ""
-        said = word + (end if end in ".!?" else "")
-        # "Mr." or "Dr." belongs with the name that follows it
-        if parts and parts[-1]["end"] == "." and len(parts[-1]["text"]) <= 4:
-            parts[-1]["text"] += " " + said
-            parts[-1]["pause"] = pause
-            parts[-1]["end"] = end
-            continue
-        if parts and end == "." and len(word) <= 3:
-            parts[-1]["text"] += " " + said
-            parts[-1]["pause"] = max(parts[-1]["pause"], pause)
-            parts[-1]["end"] = end
-        else:
-            parts.append({"text": said, "pause": pause, "end": end})
+        end = word[-1] if word[-1] in ".!?" else ("…" if "…" in marks else "")
+        parts.append({"text": word, "pause": pause, "end": end})
     return parts[:MAX_PARTS]
 
 
@@ -161,6 +157,43 @@ def trim(pcm, lead=0.02, tail=0.06):
     return pcm[a:b]
 
 
+GAP_MAX = 0.26  # seconds: the voice's own breaks between sentences are ~1 s; a storyteller's are not
+GAP_KEEP = 0.19  # what is left of such a break
+
+
+def tighten(pcm):
+    """Shorten the voice's own silences inside a phrase (between its sentences)
+    to a short breath, so the line keeps moving. Only real silence is cut: a
+    run quieter than about -40 dB longer than GAP_MAX becomes GAP_KEEP long."""
+    win = int(RATE * 0.01)
+    limit = int(32768 * 0.01)
+    quiet = []
+    for i in range(0, len(pcm), win):
+        chunk = pcm[i : i + win]
+        quiet.append(max((abs(v) for v in chunk), default=0) < limit)
+    out = array.array("h")
+    i = 0
+    n = len(quiet)
+    while i < n:
+        if not quiet[i]:
+            out.extend(pcm[i * win : (i + 1) * win])
+            i += 1
+            continue
+        j = i
+        while j < n and quiet[j]:
+            j += 1
+        run = pcm[i * win : j * win]
+        inside = i > 0 and j < n  # leading and trailing silence are trimmed elsewhere
+        if inside and (j - i) * 0.01 > GAP_MAX:
+            half = int(GAP_KEEP / 2 * RATE)
+            out.extend(run[:half])
+            out.extend(run[-half:])
+        else:
+            out.extend(run)
+        i = j
+    return out
+
+
 def shape(part, mood, speed, last):
     """The reading for one phrase: mood, plus a lift or a settle at its ending."""
     rate = mood["rate"] + round((float(speed) - 1) * 100)
@@ -178,8 +211,11 @@ def shape(part, mood, speed, last):
     return max(-45, min(60, rate)), max(-40, min(40, pitch)), max(-40, min(40, volume))
 
 
-def speak(text, voice, speed, mood_name, pause, out):
-    mood = MOODS.get(mood_name, MOODS["story"])
+def speak(text, voice, speed, mood_name, pause, out, shift=0):
+    # shift: the character's own pitch (Hz) on top of the mood, so each
+    # character keeps one recognisable voice
+    mood = dict(MOODS.get(mood_name, MOODS["story"]))
+    mood["pitch"] += max(-20, min(40, int(shift)))
     pause_factor = scale(pause)
     # A phrase needs a letter or a number: the voice chokes on marks alone.
     parts = [p for p in phrases(text) if re.search(r"\w", p["text"])]
@@ -195,7 +231,7 @@ def speak(text, voice, speed, mood_name, pause, out):
             wav = os.path.join(tmpdir, f"{i}.wav")
             asyncio.run(synth(part["text"], voice, rate, pitch, volume, mp3))
             to_wav(mp3, wav)
-            whole.extend(trim(read_pcm(wav)))
+            whole.extend(tighten(trim(read_pcm(wav))))
             if i < len(parts) - 1 and part["pause"]:
                 whole.extend(array.array("h", [0] * int(part["pause"] * pause_factor / 1000 * RATE)))
     finally:
@@ -219,6 +255,9 @@ def speak(text, voice, speed, mood_name, pause, out):
 
 
 def main():
+    # the app sends UTF-8 ("…", "—", "ñ"); never read it as the Windows code page
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -235,6 +274,7 @@ def main():
                 str(req.get("mood", "story")),
                 str(req.get("pause", "normal")),
                 req["out"],
+                int(req.get("pitch", 0) or 0),
             )
             reply = {"ok": True}
         except Exception as e:  # report and keep serving

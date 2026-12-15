@@ -21,40 +21,65 @@ function hasText(shot, lang) {
   return !shot?.card && String(shot?.narration?.[lang] || '').trim() !== ''
 }
 
+// Who says shot i: the cast member named by shot.who (opts.cast = [{ id, name,
+// gender }]), else the one character of opts.name / opts.gender.
+function speakerOf(shot, { cast, name = DEFAULT_NAME, gender = 'male' } = {}) {
+  if (cast?.length) {
+    const c = cast.find((m) => m.id === shot?.who) || cast[0]
+    return { id: c.id, name: String(c.name || '').trim() || DEFAULT_NAME, gender: c.gender || 'male' }
+  }
+  return { id: 'c1', name: String(name || '').trim() || DEFAULT_NAME, gender }
+}
+
 /** The tag for shot i, '' for none. gender: 'male' | 'female'. */
-export function saidTag(shots, i, lang, { name = DEFAULT_NAME, gender = 'male' } = {}) {
+export function saidTag(shots, i, lang, opts = {}) {
   const shot = shots[i]
   if (!shot?.talk || !hasText(shot, lang)) return ''
-  // his last line before this one, and whether a card came in between
-  let prev = -1
+  const me = speakerOf(shot, opts)
+  // the last line said before this one (by anyone), this speaker's own last
+  // line, and whether a card or someone of the same he/she came in between
+  let prevAny = -1
+  let prevMine = -1
   let card = false
+  let sameKindBetween = false
   for (let j = i - 1; j >= 0; j--) {
     if (shots[j].card) card = true
-    if (shots[j].talk && hasText(shots[j], lang)) {
-      prev = j
+    if (!shots[j].talk || !hasText(shots[j], lang)) continue
+    const who = speakerOf(shots[j], opts)
+    if (prevAny < 0) prevAny = j
+    if (who.id === me.id) {
+      prevMine = j
       break
     }
+    if (who.gender === me.gender) sameKindBetween = true
   }
-  if (prev === i - 1) return '' // he is still talking
-  const who = String(name || DEFAULT_NAME).trim() || DEFAULT_NAME
-  const byName = prev < 0 || card || i - prev > GAP
+  if (prevMine === i - 1) return '' // still talking
+  // by name: the first time, after a while, or when "he"/"she" could be someone else
+  const byName = prevMine < 0 || card || i - prevMine > GAP || sameKindBetween || prevAny === i - 1
   const asked = /\?["'”’]*$/.test(String(shot.narration[lang]).trim())
-  if (lang === 'tl') return `${asked ? 'tanong' : 'sabi'} ${byName ? `ni ${who}` : 'niya'}`
-  return `${byName ? who : gender === 'female' ? 'she' : 'he'} ${asked ? 'asked' : 'said'}`
+  if (lang === 'tl') return `${asked ? 'tanong' : 'sabi'} ${byName ? `ni ${me.name}` : 'niya'}`
+  return `${byName ? me.name : me.gender === 'female' ? 'she' : 'he'} ${asked ? 'asked' : 'said'}`
+}
+
+// The line split for the voices: what the character says (in their own
+// voice) and the narrator's tag after it ("Kiko said."), '' for none.
+export function spokenParts(shots, i, lang, opts = {}) {
+  const shot = shots[i]
+  if (shot?.card) return { line: '', tag: '', talk: false }
+  const text = String(shot?.narration?.[lang] || '').trim()
+  if (!text || !shot.talk) return { line: text, tag: '', talk: false }
+  const tag = saidTag(shots, i, lang, opts)
+  const tail = text.toLowerCase().replace(/[.!?…]+$/, '')
+  // already written into the line by hand: leave it
+  if (!tag || /\b(said|asked|sabi|tanong)\b[^.!?]{0,20}$/.test(tail)) return { line: text, tag: '', raw: '', talk: true }
+  return { line: text, tag: tag[0].toUpperCase() + tag.slice(1) + '.', raw: tag, talk: true }
 }
 
 export function spokenLine(shots, i, lang, opts = {}) {
-  const shot = shots[i]
-  if (shot?.card) return '' // a text card is read, not heard
-  const text = String(shot?.narration?.[lang] || '').trim()
-  if (!text || !shot.talk) return text
-  const tag = saidTag(shots, i, lang, opts)
-  if (!tag) return text
-  // already written into the line by hand: leave it
-  const tail = text.toLowerCase().replace(/[.!?…]+$/, '')
-  if (/\b(said|asked|sabi|tanong)\b[^.!?]{0,20}$/.test(tail)) return text
-  const join = /[.!?…"'”]$/.test(text) ? ' ' : ', '
-  return `${text}${join}${tag}.`
+  const { line, raw } = spokenParts(shots, i, lang, opts)
+  if (!raw) return line
+  const join = /[.!?…"'”]$/.test(line) ? ' ' : ', '
+  return `${line}${join}${raw}.`
 }
 
 // Card text in the chosen language (falls back to the other one).
@@ -84,7 +109,7 @@ const FONT = '"Segoe UI", "Helvetica Neue", Arial, sans-serif'
  * Draws the overlay for time t onto a 2D context of size w x h.
  * Returns true when the frame is a text card (fully covers the picture).
  */
-export function drawOverlay(g, w, h, shots, t, { lang = 'tl', subtitles = true, name = DEFAULT_NAME, gender = 'male', captions = null, lift = 0 } = {}) {
+export function drawOverlay(g, w, h, shots, t, { lang = 'tl', subtitles = true, name = DEFAULT_NAME, gender = 'male', cast = null, captions = null, lift = 0 } = {}) {
   if (!shots?.length) return false
   const at = locate(shots, t)
   const shot = at.shot
@@ -97,14 +122,30 @@ export function drawOverlay(g, w, h, shots, t, { lang = 'tl', subtitles = true, 
     g.fillRect(0, 0, w, h)
     const text = cardText(shot, lang)
     if (!text) return true
-    const size = Math.round(short * 0.075)
+    // a plan is a list: left-aligned under its heading, smaller as it grows
+    const rows = text.split('\n').length
+    const size = Math.round(short * (rows <= 2 ? 0.075 : rows <= 4 ? 0.06 : 0.05))
     g.font = `600 ${size}px ${FONT}`
-    g.textAlign = 'center'
     g.textBaseline = 'middle'
     g.fillStyle = `rgba(255,255,255,${a})`
     const lines = wrap(g, text, w * 0.8)
     const lh = size * 1.3
-    lines.forEach((l, i) => g.fillText(l, w / 2, h / 2 + (i - (lines.length - 1) / 2) * lh))
+    const y0 = h / 2 - ((lines.length - 1) / 2) * lh
+    if (shot.kind === 'plan' && lines.length > 1) {
+      const blockW = Math.max(...lines.map((l) => g.measureText(l).width))
+      g.textAlign = 'left'
+      lines.forEach((l, i) => g.fillText(l, (w - blockW) / 2, y0 + i * lh))
+    } else {
+      g.textAlign = 'center'
+      lines.forEach((l, i) => {
+        // the last line of a cliffhanger ("To be continued…") is quieter
+        if (shot.kind === 'cliffhanger' && i === lines.length - 1 && lines.length > 1) {
+          g.font = `italic 500 ${Math.round(size * 0.7)}px ${FONT}`
+          g.fillStyle = `rgba(255,255,255,${0.75 * a})`
+          g.fillText(l, w / 2, y0 + i * lh + size * 0.25)
+        } else g.fillText(l, w / 2, y0 + i * lh)
+      })
+    }
     return true
   }
   if (!subtitles) return false
@@ -118,7 +159,7 @@ export function drawOverlay(g, w, h, shots, t, { lang = 'tl', subtitles = true, 
     a = Math.min(1, (t - c.t0) / 0.12 + 0.35)
   } else {
     // no voice (narrator off, or still loading): the shot's line for the whole shot
-    line = spokenLine(shots, at.index, lang, { name, gender })
+    line = spokenLine(shots, at.index, lang, { name, gender, cast })
     if (!line || at.local < LINE_DELAY) return false
     a = Math.min(1, (at.local - LINE_DELAY) / 0.2)
   }

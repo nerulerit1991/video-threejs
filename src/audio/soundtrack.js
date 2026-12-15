@@ -3,7 +3,7 @@
 // kuliglig (cicadas), palaka (frogs), a kuwago (owl), a tuko (gecko) and a
 // breeze in the leaves. Every sound is synthesised here (no sample files,
 // so nothing to license). The same mix plays in the preview and goes into the MP4.
-import { SPEED, STRIDE, evaluate } from '../chibi/animate.js'
+import { SPEED, STRIDE, evaluate, slowing } from '../chibi/animate.js'
 
 export const RATE = 48000
 
@@ -277,6 +277,26 @@ export function footstepTimes(shots) {
   const { starts } = shotStarts(shots)
   const out = []
   shots.forEach((s, i) => {
+    if (s.action === 'run to walk') {
+      // the step rate falls with the speed: a foot lands every half cycle of the summed phase
+      const a = starts[i]
+      const len = Math.max(0.1, Number(s.seconds) || 0)
+      let cyc = a * STRIDE.run
+      let next = Math.ceil((cyc - 0.25) * 2)
+      const dt = 1 / 240
+      for (let u = 0; u < len; u += dt) {
+        const k = slowing(u, len)
+        cyc += (STRIDE.run + (STRIDE.walk - STRIDE.run) * k) * dt
+        if (cyc * 2 - 0.5 < next) continue
+        const t = a + u
+        const ramp = Math.min(1, u / 0.45)
+        const g = evaluate(shots, t).gait
+        const moving = Math.min(1, g.walk + g.run)
+        if (moving >= 0.35) out.push({ t, run: k < 0.5, gain: (0.5 + (0.32 - 0.5) * k) * (0.4 + 0.6 * ramp) * moving, left: next % 2 === 0 })
+        next++
+      }
+      return
+    }
     const freq = STRIDE[s.action]
     if (!freq) return
     const a = starts[i]
@@ -302,7 +322,7 @@ export function footstepTimes(shots) {
  * @param opts     { night: bool, effects: bool, music: AudioBuffer | null,
  *                   steps: [AudioBuffer] single recorded footsteps for the floor (else synthesised) }
  */
-export async function buildSoundtrack(shots, lines, { night = true, effects = true, music = null, steps = null } = {}) {
+export async function buildSoundtrack(shots, lines, { night = true, effects = true, music = null, steps = null, scriptFx = null } = {}) {
   const { starts, total } = shotStarts(shots)
   const ctx = new OfflineAudioContext(2, Math.ceil((total + 0.05) * RATE), RATE)
   const r = rng(2024)
@@ -361,6 +381,9 @@ export async function buildSoundtrack(shots, lines, { night = true, effects = tr
       if (s.expression === 'surprised') rustle(ctx, sfx, noise, starts[i] + 0.15, r, 0.8, 0.55)
     })
 
+    // the script's sound effects (scriptFx: Map name -> { buffer, level }, the user's files)
+    if (scriptFx?.size) addEffects(ctx, shots, starts, total, scriptFx, amb, sfxBus(ctx, master))
+
     if (night) {
       crickets(ctx, amb, 0, total, r)
       kuliglig(ctx, amb, noise, 0, total, r)
@@ -395,6 +418,86 @@ export async function buildSoundtrack(shots, lines, { night = true, effects = tr
   if (music) addMusic(ctx, music, total)
 
   return ctx.startRendering()
+}
+
+// ---------- the script's sound effects ----------
+const AMBIENCE_GAIN = 0.5
+const HIT_GAIN = 0.8
+const AMB_FADE_IN = 0.5
+const AMB_FADE_OUT = 0.8
+const HIT_DELAY = 0.2 // after the shot starts
+const HIT_TAIL = 1.5 // a one-shot may ring this long past its shot
+
+function sfxBus(ctx, master) {
+  const g = ctx.createGain()
+  g.gain.value = 1
+  g.connect(master)
+  return g
+}
+export const isLasting = (name) => /\b(wind|winds|breeze|rain|crowd|traffic|birds?|insects?|crickets?|river|stream|waves?|sea|ocean|storm|fire|hum|ambience|ambient|city|street|night|forest|room tone)\b/.test(name)
+
+// A lasting sound (wind, rain) plays under every shot that names it, as one
+// stretch across shots in a row (text cards between them do not break it),
+// looped, faded in and out, on the ambience bus (ducked under the narrator).
+// Any other sound plays once, just after its shot starts, and is faded out
+// if it would ring on long after the shot.
+function addEffects(ctx, shots, starts, total, sfx, amb, bus) {
+  const end = (i) => starts[i] + (Number(shots[i].seconds) || 0)
+  const names = new Set()
+  for (const s of shots) for (const n of s.sfx || []) names.add(String(n).toLowerCase().trim())
+  for (const name of names) {
+    const fx = sfx.get(name)
+    if (!fx) continue
+    const has = (s) => (s.sfx || []).some((n) => String(n).toLowerCase().trim() === name)
+    if (isLasting(name)) {
+      // stretches: shots in a row that name it (cards carry it on)
+      let i = 0
+      while (i < shots.length) {
+        if (shots[i].card || !has(shots[i])) {
+          i++
+          continue
+        }
+        let j = i
+        while (j + 1 < shots.length && (has(shots[j + 1]) || (shots[j + 1].card && shots[j + 2] && has(shots[j + 2])))) j++
+        const t0 = starts[i]
+        const t1 = Math.min(total, end(j))
+        const g = ctx.createGain()
+        const peak = AMBIENCE_GAIN * fx.level
+        const fadeIn = Math.min(AMB_FADE_IN, (t1 - t0) / 3)
+        const fadeOut = Math.min(AMB_FADE_OUT, (t1 - t0) / 3)
+        g.gain.setValueAtTime(0, t0)
+        g.gain.linearRampToValueAtTime(peak, t0 + fadeIn)
+        g.gain.setValueAtTime(peak, Math.max(t0 + fadeIn, t1 - fadeOut))
+        g.gain.linearRampToValueAtTime(0, t1)
+        g.connect(amb)
+        const src = ctx.createBufferSource()
+        src.buffer = fx.buffer
+        src.loop = fx.buffer.duration < t1 - t0
+        src.connect(g)
+        src.start(t0)
+        src.stop(t1 + 0.01)
+        i = j + 1
+      }
+      continue
+    }
+    shots.forEach((s, i) => {
+      if (s.card || !has(s)) return
+      const t0 = starts[i] + HIT_DELAY
+      if (t0 >= total) return
+      const stopAt = Math.min(total, t0 + fx.buffer.duration, end(i) + HIT_TAIL)
+      const g = ctx.createGain()
+      const peak = HIT_GAIN * fx.level
+      g.gain.setValueAtTime(peak, t0)
+      g.gain.setValueAtTime(peak, Math.max(t0, stopAt - 0.3))
+      g.gain.linearRampToValueAtTime(0, stopAt)
+      g.connect(bus)
+      const src = ctx.createBufferSource()
+      src.buffer = fx.buffer
+      src.connect(g)
+      src.start(t0)
+      src.stop(stopAt + 0.01)
+    })
+  }
 }
 
 // 16-bit PCM WAV of an AudioBuffer (for the MP4).

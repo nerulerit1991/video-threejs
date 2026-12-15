@@ -19,7 +19,12 @@ function quad(g, a, c, b) {
   g.quadraticCurveTo(px(c[0]), py(c[1]), px(b[0]), py(b[1]))
 }
 
-export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6b4220' } = {}) {
+// gender 'female': rounder, brighter eyes with lashes flicking off the outer
+// corner and under the eye, softer brows, and a little red on the lips.
+export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6b4220', gender = 'male' } = {}) {
+  const fem = gender === 'female'
+  const LIP = '#c8323f' // the lip colour: a soft red
+  const LIP_DARK = '#8e1f2b'
   const canvas = document.createElement('canvas')
   canvas.width = SIZE
   canvas.height = SIZE
@@ -47,7 +52,7 @@ export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6
     // wide open (surprise, fear): corners lift and the lid arcs high into a round eye
     const inner = [s * 0.11, -0.1 - drop * 0.9 + sadTilt * 0.4 + wide * 0.35]
     const outer = [s * 0.61, -0.065 - drop - sadTilt * 0.12 + wide * 0.3]
-    const lidC = [s * 0.36, -0.065 - drop + wide * 1.45]
+    const lidC = [s * 0.36, -0.065 - drop + wide * 1.45 + (fem ? 0.035 * (1 - t) : 0)]
     // round, deep bottom (a U, not a V); a wide-open eye also drops lower
     const bot = -0.39 - wide * 0.12
     const lo1 = [s * 0.63, bot]
@@ -105,6 +110,12 @@ export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6
       g.beginPath()
       g.arc(px(cx + 0.05), py(cy - 0.075), 0.013 * U, 0, Math.PI * 2)
       g.fill()
+      if (fem) {
+        // a third, tiny sparkle: brighter, livelier eyes
+        g.beginPath()
+        g.arc(px(cx + 0.065), py(cy + 0.06), 0.009 * U, 0, Math.PI * 2)
+        g.fill()
+      }
       if (f.tears > 0.02) {
         // a pool of tears along the bottom of the eye, with glints
         const pool = g.createLinearGradient(0, py(-0.24), 0, py(bot))
@@ -151,6 +162,57 @@ export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6
     quad(g, lidEnd, [lidC[0], lidC[1] - th * 0.4], [inner[0] + s * 0.02, inner[1] - 0.012])
     g.closePath()
     g.fill()
+    if (fem) lashes(s, inner, lidC, outer, lidEnd, bot)
+  }
+
+  // Lashes: three tapered flicks off the outer half of the upper lid, curling
+  // up and out, and two short ones under the outer corner.
+  function lashes(s, inner, lidC, outer, lidEnd, bot) {
+    g.fillStyle = INK
+    const onLid = (u) => {
+      // a point on the lid curve (quadratic inner -> lidC -> lidEnd), u 0..1
+      const a = (1 - u) * (1 - u)
+      const b = 2 * u * (1 - u)
+      const c = u * u
+      return [a * inner[0] + b * lidC[0] + c * lidEnd[0], a * inner[1] + b * (lidC[1] + 0.02) + c * lidEnd[1]]
+    }
+    const flick = (base, dx, dy, w) => {
+      const tip = [base[0] + s * dx, base[1] + dy]
+      g.beginPath()
+      g.moveTo(px(base[0] - s * w), py(base[1] - 0.004))
+      quad(g, base, [base[0] + s * dx * 0.3, base[1] + dy * 0.85], tip)
+      quad(g, tip, [base[0] + s * dx * 0.55, base[1] + dy * 0.45], [base[0] + s * w, base[1] - 0.006])
+      g.closePath()
+      g.fill()
+    }
+    // a heavier lash line along the outer half of the lid
+    g.strokeStyle = INK
+    g.lineCap = 'round'
+    g.lineWidth = 9
+    g.beginPath()
+    const l0 = onLid(0.45)
+    g.moveTo(px(l0[0]), py(l0[1] - 0.004))
+    for (let u = 0.5; u <= 1.001; u += 0.05) {
+      const p = onLid(u)
+      g.lineTo(px(p[0]), py(p[1] - 0.004))
+    }
+    g.stroke()
+    // long, thick upper lashes fanning out toward the corner
+    flick(onLid(0.52), 0.045, 0.075, 0.02)
+    flick(onLid(0.64), 0.065, 0.085, 0.022)
+    flick(onLid(0.76), 0.09, 0.08, 0.024)
+    flick(onLid(0.88), 0.115, 0.06, 0.024)
+    flick([lidEnd[0] + s * 0.01, lidEnd[1] - 0.006], 0.13, 0.025, 0.022) // the wing
+    // lower lashes under the outer corner
+    g.lineWidth = 5
+    for (const [u, len] of [[0.62, 0.045], [0.76, 0.055], [0.9, 0.05]]) {
+      const x = s * (0.12 + 0.51 * u)
+      const y = bot + 0.012 + (u - 0.5) * 0.07
+      g.beginPath()
+      g.moveTo(px(x), py(y))
+      g.lineTo(px(x + s * len * 0.6), py(y - len))
+      g.stroke()
+    }
   }
 
   function brow(s, f) {
@@ -161,9 +223,10 @@ export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6
     const outer = [s * 0.52, 0.12 + lift - f.brow * 0.12]
     const mid = [s * 0.32, (inner[1] + outer[1]) / 2 + 0.04]
     g.fillStyle = browColor
+    const bt = fem ? 0.55 : 1 // a thinner, finer brow on her
     g.beginPath()
-    g.moveTo(px(inner[0]), py(inner[1] + 0.04))
-    quad(g, inner, [mid[0], mid[1] + 0.04], [outer[0], outer[1] + 0.01])
+    g.moveTo(px(inner[0]), py(inner[1] + 0.04 * bt))
+    quad(g, inner, [mid[0], mid[1] + 0.04 * bt], [outer[0], outer[1] + 0.01])
     g.lineTo(px(outer[0] + s * 0.01), py(outer[1] - 0.006))
     quad(g, outer, [mid[0], mid[1] - 0.012], [inner[0], inner[1] - 0.022])
     g.closePath()
@@ -212,8 +275,20 @@ export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6
     if (o < 0.06) {
       // closed: a short line, corners following the expression
       const c = -0.02 * f.smile
-      g.strokeStyle = INK
-      g.lineWidth = 5
+      if (fem) {
+        // small closed red lips: a fuller lower lip under the line
+        g.fillStyle = LIP
+        g.globalAlpha = 0.8
+        g.beginPath()
+        g.moveTo(px(-0.06), py(cy - c))
+        quad(g, [-0.06, cy - c], [0, cy + c * 1.5 + 0.018], [0.06, cy - c])
+        quad(g, [0.06, cy - c], [0, cy - c - 0.05], [-0.06, cy - c])
+        g.closePath()
+        g.fill()
+        g.globalAlpha = 1
+      }
+      g.strokeStyle = fem ? LIP_DARK : INK
+      g.lineWidth = fem ? 4.5 : 5
       g.lineCap = 'round'
       g.beginPath()
       g.moveTo(px(-0.075), py(cy - c))
@@ -227,6 +302,8 @@ export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6
     const sad = Math.max(0, -f.smile) // a wail: corners pulled down, top lip arched up
     const top = cy + 0.01
     const corner = top - sad * 0.03
+    // the mouth's shape, kept so its outline is drawn round the mouth itself
+    // (not round the last thing drawn inside it, the tongue: that read as a second mouth)
     g.beginPath()
     g.moveTo(px(-w), py(corner))
     quad(g, [-w, corner], [0, top + 0.012 + sad * 0.05], [w, corner])
@@ -246,8 +323,15 @@ export function createDrawnFace({ skin = '#f4c9ae', hair = '#26221f', eyes = '#6
       g.fillRect(px(-w * 0.7), py(top + 0.005), w * 1.4 * U, 0.018 * U)
     }
     g.restore()
-    g.strokeStyle = INK
-    g.lineWidth = 4.5
+    g.beginPath()
+    g.moveTo(px(-w), py(corner))
+    quad(g, [-w, corner], [0, top + 0.012 + sad * 0.05], [w, corner])
+    quad(g, [w, corner], [w * 0.9, top - h * 1.6], [0, top - h * 1.7])
+    quad(g, [0, top - h * 1.7], [-w * 0.9, top - h * 1.6], [-w, corner])
+    g.closePath()
+    g.strokeStyle = fem ? LIP : INK
+    g.lineWidth = fem ? 6 : 4.5
+    g.lineJoin = 'round'
     g.stroke()
   }
 

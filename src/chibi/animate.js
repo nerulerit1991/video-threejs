@@ -3,7 +3,10 @@ import { EXPRESSIONS, FACE_DEFAULTS } from './face.js'
 // Animation is a pure function of time, so a video render is exact and repeatable.
 // A "shot" is one piece of the timeline: what the character does for some seconds.
 
-export const ACTIONS = ['idle', 'walk', 'run', 'wave', 'jump', 'slide', 'back flip', 'front flip']
+export const ACTIONS = ['idle', 'walk', 'run', 'run to walk', 'wave', 'jump', 'slide', 'lie down', 'back flip', 'front flip']
+// Eyes over a shot, on top of the expression: 'open slowly' (waking up, coming
+// to), 'close slowly' (falling asleep, fainting), 'closed'.
+export const EYES = ['normal', 'open slowly', 'close slowly', 'closed']
 export const FACINGS = { front: 0, three: 0.6, side: Math.PI / 2, back: Math.PI, left: -Math.PI / 2 }
 // 'still' stays where it is placed and does not follow: the character moves through the frame.
 // 'pov' looks out through the character's eyes.
@@ -17,7 +20,7 @@ export const GRADES = ['none', 'teal orange', 'cool', 'sepia', 'black & white']
 export const DEFAULT_GRADE = 'teal orange' // what a shot gets unless another grade is picked
 // Top speed per action. slide (run, then skid to a stop) changes speed during
 // the shot: see speedOf(). Flips happen on the spot.
-export const SPEED = { idle: 0, walk: 1.25, run: 3.4, wave: 0, jump: 0, slide: 3.4, 'back flip': 0, 'front flip': 0 }
+export const SPEED = { idle: 0, walk: 1.25, run: 3.4, 'run to walk': 3.4, wave: 0, jump: 0, slide: 3.4, 'lie down': 0, 'back flip': 0, 'front flip': 0 }
 // Stride cycles per second; a foot lands twice per cycle (sound effects use this too).
 export const STRIDE = { walk: 1.7, run: 2.7 }
 
@@ -53,7 +56,7 @@ export function locate(shots, t) {
       const prev = i > 0 ? shots[i - 1] : shots[i]
       // a cut starts the shot at once, with no blend from the last one
       // (after a text card the picture comes back as a cut too: nothing to blend from)
-      const w = i > 0 && !shots[i].cut && !shots[i - 1].card ? smooth(clamp01(local / BLEND)) : 1
+      const w = i > 0 && !shots[i].cut && !shots[i].jump && !shots[i - 1].card ? smooth(clamp01(local / BLEND)) : 1
       return { index: i, shot: shots[i], prev, local, w, start }
     }
     start += len
@@ -237,22 +240,27 @@ function shorterSide(hit, px, pz, want, open) {
   return l <= r ? 1 : -1
 }
 
-let SIM = null
+// one cached path per shot list: each character in the cast has its own list
+// (the same moves, its own actions), so keep a few
+const SIMS = new Map()
 function simKey(shots) {
   const o = OBSTACLES
   return JSON.stringify([
-    shots.map((s) => [s.action, s.seconds, s.facing, s.camera, s.start, s.cut, s.card]),
+    shots.map((s) => [s.action, s.seconds, s.facing, s.camera, s.start, s.cut, s.card, s.turn, s.jump]),
     o ? [o.list?.length, o.boxes?.length, o.period] : null,
   ])
 }
 function simulate(shots, n) {
   const key = simKey(shots)
-  if (!SIM || SIM.key !== key || SIM.obstacles !== OBSTACLES) {
+  let S = SIMS.get(key)
+  if (!S || S.obstacles !== OBSTACLES) {
     // shot boundaries in steps, and where still shots move the character
     const lens = shots.map(lenOf)
-    SIM = { key, obstacles: OBSTACLES, lens, X: [0], Z: [0], H: [FACINGS[shots[0]?.facing] ?? 0], side: 0, ox: 0, oz: 0, shot: -1, len: 1 }
+    S = { key, obstacles: OBSTACLES, lens, X: [0], Z: [0], H: [wantOf(shots[0])], J: [false], side: 0, ox: 0, oz: 0, shot: -1, len: 1 }
+    SIMS.delete(key)
+    SIMS.set(key, S)
+    while (SIMS.size > 12) SIMS.delete(SIMS.keys().next().value)
   }
-  const S = SIM
   while (S.X.length <= n + 1) {
     const k = S.X.length - 1 // simulate step k → k+1
     const tm = (k + 0.5) * SIM_DT
@@ -264,7 +272,8 @@ function simulate(shots, n) {
     let z = S.Z[k]
     let h = S.H[k]
     const shot = shots[i]
-    const want = FACINGS[shot.facing] ?? 0
+    const want = wantOf(shot)
+    let jumped = false
     if (i !== S.shot) {
       // a new shot: a still shot places the character; a cut snaps the facing
       for (let j = S.shot + 1; j <= i; j++)
@@ -273,6 +282,15 @@ function simulate(shots, n) {
           S.oz += shots[j].start?.[1] || 0
         }
       if (shot.cut || (i > 0 && shots[i - 1].card)) h = want
+      // a new place: the story moves to another spot on the map (planShots sets it)
+      for (let j = S.shot + 1; j <= i; j++)
+        if (Array.isArray(shots[j].jump) && j > 0) {
+          x = shots[j].jump[0] - S.ox
+          z = shots[j].jump[1] - S.oz
+          h = want
+          S.side = 0
+          jumped = true
+        }
       S.shot = i
       ;[x, z] = pushOut(x, z, S.ox, S.oz)
     }
@@ -314,8 +332,28 @@ function simulate(shots, n) {
     S.X.push(x)
     S.Z.push(z)
     S.H.push(h)
+    S.J.push(jumped)
   }
   return S
+}
+
+// the way a shot wants to face, in the world: its facing, turned by shot.turn
+// (degrees: the whole shot, character and camera, swung round to head down
+// another street; set by the planner). Still shots are placed by hand: no turn.
+export const turnOf = (shot) => (shot && shot.camera !== 'still' ? ((Number(shot.turn) || 0) * Math.PI) / 180 : 0)
+function wantOf(shot) {
+  return (FACINGS[shot?.facing] ?? 0) + turnOf(shot)
+}
+
+// How close (m) the nearest solid is straight ahead of the character's face at
+// time t, looking up to `far` m; Infinity when open. Standing nose to a wall or a
+// sign is no way to stand: the shot planner turns such shots round.
+export function wallAhead(shots, t, far = 2.2) {
+  if (!OBSTACLES || !shots.length) return Infinity
+  const { x, z, heading } = travelAt(shots, t)
+  for (let d = 0.3; d <= far - BODY_RADIUS + 1e-6; d += 0.2)
+    if (solidAt(x + Math.sin(heading) * d, z + Math.cos(heading) * d, 0, 0)) return d + BODY_RADIUS
+  return Infinity
 }
 
 // { x, z } travelled by time t, and heading: the way the body faces (radians).
@@ -324,7 +362,8 @@ export function travelAt(shots, t) {
   const f = Math.max(0, t) / SIM_DT
   const n = Math.floor(f)
   const S = simulate(shots, n)
-  const w = f - n
+  let w = f - n
+  if (S.J[n + 1]) w = w < 0.5 ? 0 : 1 // a jump to a new place: no sliding across the map
   return {
     x: lerp(S.X[n], S.X[n + 1], w),
     z: lerp(S.Z[n], S.Z[n + 1], w),
@@ -341,7 +380,21 @@ const SKID = 0.8 // seconds the slide takes to stop
 const skidStart = (len) => Math.max(0.5, Math.min(len * 0.45, len - SKID - 0.3))
 
 // Speed (units/s) at `local` seconds into a shot of length `len`.
+// 'run to walk': runs for the first quarter, eases down over the middle half,
+// walks the last quarter. 0 = running … 1 = walking.
+export const slowing = (local, len) => smooth(clamp01((local - len * 0.25) / (len * 0.5)))
+// stride cycles done by `local` seconds into a 'run to walk' shot (the step rate
+// falls with the speed, so the phase is the sum of the rate, not rate × time)
+function slowingPhase(local, len) {
+  const n = Math.max(1, Math.ceil(local * 60))
+  const dt = local / n
+  let ph = 0
+  for (let k = 0; k < n; k++) ph += lerp(STRIDE.run, STRIDE.walk, slowing((k + 0.5) * dt, len)) * dt
+  return ph
+}
+
 function speedOf(action, local, len) {
+  if (action === 'run to walk') return lerp(SPEED.run, SPEED.walk, slowing(local, len))
   if (action === 'slide') {
     const s = skidStart(len)
     return local < s ? SPEED.slide : SPEED.slide * Math.pow(Math.max(0, 1 - (local - s) / SKID), 1.4)
@@ -604,32 +657,62 @@ function legs(p, a, knee, lift) {
   return pose
 }
 
+// One step cycle at phase ph (radians), r = 1 running … 0 walking (in between
+// for a run slowing to a walk).
+function gaitPose(p, ph, r) {
+  const m = (walk, run) => lerp(walk, run, r)
+  Object.assign(p, legs(ph, m(0.5, 0.85), m(0.75, 1.5), r))
+  const arm = m(0.5, 0.95)
+  // Each arm swings opposite to the leg on its side.
+  p.shoulderLX = Math.sin(ph + Math.PI) * arm
+  p.shoulderRX = Math.sin(ph) * arm
+  p.elbowLX = m(-0.3 - 0.15 * Math.max(0, -Math.sin(ph + Math.PI)), -1.35)
+  p.elbowRX = m(-0.3 - 0.15 * Math.max(0, -Math.sin(ph)), -1.35)
+  p.shoulderLZ = m(0.16, 0.28)
+  p.shoulderRZ = -m(0.16, 0.28)
+  p.rootY = m(0.04, 0.1) * Math.abs(Math.cos(ph)) - m(0.015, 0.06)
+  p.spineX = m(0.06, 0.24)
+  p.hipsX = m(0.02, 0.06)
+  p.spineY = Math.sin(ph) * m(0.1, 0.16)
+  p.hipsY = -Math.sin(ph) * m(0.08, 0.12)
+  p.hipsZ = Math.cos(ph) * 0.04
+  p.headX = -p.spineX * 0.7 + Math.abs(Math.cos(ph)) * 0.04
+  p.headY = -p.spineY * 0.8
+  p.headZ = Math.sin(ph) * 0.05
+}
+
+// Lying on his back on the ground, across the picture (the body turned a
+// quarter from the shot's facing), face up, breathing; the head rests on the
+// ground, so the body tips back a little short of flat (the chibi head is far
+// bigger than the body). lieK: 0 standing … 1 lying, for the fall and getting up.
+export const LIE_PITCH = -1.25
+export const LIE_DROP = -0.6 // root height: the back of the head and the body rest on the ground (measured)
+function liePose(p, t) {
+  const breathe = Math.sin(t * 1.6)
+  Object.assign(p, {
+    rootPitch: LIE_PITCH, rootY: LIE_DROP,
+    spineX: 0.012 * breathe, hipsX: -0.12, headX: 0.3, headY: 0.18, headZ: 0.05, neckX: -0.05,
+    shoulderLX: 0.15, shoulderLZ: 0.55, elbowLX: -0.35, shoulderRX: 0.25, shoulderRZ: -0.45, elbowRX: -0.6,
+    hipLX: 0.05, hipLZ: 0.12, kneeLX: 0.25, ankleLX: 0.35, hipRX: -0.25, hipRZ: -0.08, kneeRX: 0.6, ankleRX: 0.2,
+  })
+}
+
 function poseFor(action, t, talking, local = 0, len = 1) {
   const p = { ...ZERO }
   const breathe = Math.sin(t * 2.2)
 
-  if (action === 'walk' || action === 'run') {
-    const run = action === 'run'
-    const freq = STRIDE[action]
-    const ph = t * freq * Math.PI * 2
-    Object.assign(p, legs(ph, run ? 0.85 : 0.5, run ? 1.5 : 0.75, run ? 1 : 0))
-    const arm = run ? 0.95 : 0.5
-    // Each arm swings opposite to the leg on its side.
-    p.shoulderLX = Math.sin(ph + Math.PI) * arm
-    p.shoulderRX = Math.sin(ph) * arm
-    p.elbowLX = run ? -1.35 : -0.3 - 0.15 * Math.max(0, -Math.sin(ph + Math.PI))
-    p.elbowRX = run ? -1.35 : -0.3 - 0.15 * Math.max(0, -Math.sin(ph))
-    p.shoulderLZ = run ? 0.28 : 0.16
-    p.shoulderRZ = run ? -0.28 : -0.16
-    p.rootY = (run ? 0.1 : 0.04) * Math.abs(Math.cos(ph)) - (run ? 0.06 : 0.015)
-    p.spineX = run ? 0.24 : 0.06
-    p.hipsX = run ? 0.06 : 0.02
-    p.spineY = Math.sin(ph) * (run ? 0.16 : 0.1)
-    p.hipsY = -Math.sin(ph) * (run ? 0.12 : 0.08)
-    p.hipsZ = Math.cos(ph) * 0.04
-    p.headX = -p.spineX * 0.7 + Math.abs(Math.cos(ph)) * 0.04
-    p.headY = -p.spineY * 0.8
-    p.headZ = Math.sin(ph) * 0.05
+  if (action === 'walk' || action === 'run' || action === 'run to walk') {
+    // r: how much of a run it is (1 run … 0 walk); the cycle's phase in turns
+    let r
+    let cyc
+    if (action === 'run to walk') {
+      r = 1 - slowing(local, len)
+      cyc = (t - local) * STRIDE.run + slowingPhase(local, len)
+    } else {
+      r = action === 'run' ? 1 : 0
+      cyc = t * STRIDE[action]
+    }
+    gaitPose(p, cyc * Math.PI * 2, r)
   } else {
     // Idle: breathe, sway, look around a little.
     p.spineX = 0.015 * breathe
@@ -648,7 +731,8 @@ function poseFor(action, t, talking, local = 0, len = 1) {
     p.hipLZ = 0.03
     p.hipRZ = -0.03
 
-    if (action === 'jump') jumpPose(p, local, t)
+    if (action === 'lie down') liePose(p, t)
+    else if (action === 'jump') jumpPose(p, local, t)
     else if (action === 'slide') slidePose(p, local, len, t)
     else if (action === 'front flip') flipPose(p, local, t, 1)
     else if (action === 'back flip') flipPose(p, local, t, -1)
@@ -688,9 +772,25 @@ function face(at, t) {
   // trembling: fast small jitter of the eyes and mouth
   const shake = expr.shake
   const jitter = (seed) => (noise(t * 9 + seed) - 0.5) * 2
+  // eyes opening or closing slowly over the shot (blended over the cut)
+  const shut = (shot, local) => {
+    const len = lenOf(shot)
+    const u = local / len
+    if (shot.eyes === 'closed') return 1
+    if (shot.eyes === 'open slowly') {
+      // heavy lids: half open, a flutter shut, then all the way
+      const a = smooth(clamp01((u - 0.12) / 0.3)) * 0.55
+      const flutter = Math.exp(-Math.pow((u - 0.47) / 0.04, 2)) * 0.5
+      const b = smooth(clamp01((u - 0.5) / 0.32)) * 0.45
+      return clamp01(1 - a - b + flutter)
+    }
+    if (shot.eyes === 'close slowly') return smooth(clamp01((u - 0.2) / 0.6))
+    return 0
+  }
+  const closed = lerp(shut(at.prev, at.index > 0 ? at.local + lenOf(at.prev) : at.local), shut(at.shot, at.local), at.w)
   return {
     expr,
-    blink: blink(t) * (1 - 0.7 * shake), // scared eyes barely blink
+    blink: Math.max(closed, blink(t) * (1 - 0.7 * shake) * (1 - closed)), // scared eyes barely blink
     talk: talkW * talkAmount(t),
     lookX: 0.35 * (noise(t * 0.4 + 17) - 0.5) * (at.shot.action === 'idle' ? 1 : 0.3) + shake * 0.12 * jitter(31),
     lookY: 0.2 * (noise(t * 0.3 + 23) - 0.5) + shake * 0.06 * jitter(47),
@@ -747,6 +847,8 @@ export function evaluate(shots, t) {
   const pose = {}
   for (const k in ZERO) pose[k] = lerp(a[k], b[k], at.w)
   pose.yaw = travelAt(shots, t).heading // the shot's facing, or the way round something in the way
+  const lieK = lerp(at.prev.action === 'lie down' ? 1 : 0, at.shot.action === 'lie down' ? 1 : 0, at.w)
+  pose.yaw += lieK * (Math.PI / 2) // lying across the picture, not feet first at the camera
   const f = face(at, t)
   const hands = f.expr.hands
   if (hands > 0.001) for (const k in HANDS_ON_FACE) pose[k] = lerp(pose[k], HANDS_ON_FACE[k], hands)
@@ -770,14 +872,21 @@ export function evaluate(shots, t) {
     pose.armStretch = lerp(pose.armStretch, 1.45, stop)
   }
   // how much the character is walking / running (blended over the cut): the POV sway uses it
-  const gaitOf = (shot) => ({ walk: shot.action === 'walk' ? 1 : 0, run: shot.action === 'run' ? 1 : 0 })
-  const g0 = gaitOf(at.prev)
-  const g1 = gaitOf(at.shot)
+  const gaitOf = (shot, local) => {
+    if (shot.action === 'run to walk') {
+      const k = slowing(local, lenOf(shot))
+      return { walk: k, run: 1 - k }
+    }
+    return { walk: shot.action === 'walk' ? 1 : 0, run: shot.action === 'run' ? 1 : 0 }
+  }
+  const g0 = gaitOf(at.prev, at.index > 0 ? at.local + lenOf(at.prev) : at.local)
+  const g1 = gaitOf(at.shot, at.local)
   const gait = { walk: lerp(g0.walk, g1.walk, at.w) * (1 - stop), run: lerp(g0.run, g1.run, at.w) * (1 - stop) }
   return {
     pose,
     face: f,
     gait,
+    lie: lieK, // 0 standing … 1 lying down (the camera looks down at his face)
     camera: {
       from: at.prev.camera || 'full',
       to: at.shot.camera || 'full',
@@ -794,8 +903,8 @@ export function evaluate(shots, t) {
       prevSec: at.index > 0 ? Math.max(0.1, Number(at.prev.seconds) || 0) : 0,
       // the camera swung round him by this many degrees (0 = the usual side), so the
       // shot looks down the street instead of at a blank wall
-      orbitFrom: at.index > 0 ? Number(at.prev.orbit) || 0 : Number(at.shot.orbit) || 0,
-      orbitTo: Number(at.shot.orbit) || 0,
+      orbitFrom: at.index > 0 ? orbitDeg(at.prev) : orbitDeg(at.shot),
+      orbitTo: orbitDeg(at.shot),
     },
     light: lerp(LIGHTS[at.prev.light] ?? 1, LIGHTS[at.shot.light] ?? 1, at.w), // fades over the shot blend
     // how much of each grade shows: crossfades over the shot blend
@@ -808,6 +917,9 @@ export function evaluate(shots, t) {
     index: at.index,
   }
 }
+
+// the camera's swing round the character: its own orbit plus the shot's turn
+const orbitDeg = (shot) => (Number(shot?.orbit) || 0) + (shot?.camera !== 'still' ? Number(shot?.turn) || 0 : 0)
 
 function lerpAngle(a, b, t) {
   let d = b - a
@@ -841,4 +953,23 @@ export function applyPose(joints, pose) {
     j['knee' + s].rotation.x = pose['knee' + s + 'X']
     j['ankle' + s].rotation.x = pose['ankle' + s + 'X']
   }
+}
+
+// ---------- the cast ----------
+// Each shot is about one character (shot.who, a cast id; none = the first) and
+// may have others in it (shot.with: [ids]). The others move with the group: they
+// walk or run when the shot's character does (same path), and otherwise stand
+// and listen with shot.otherFace (default neutral). So everyone's path is the
+// same and the group stays together; each is only drawn a little to the side.
+const MOVES = new Set(['walk', 'run', 'slide', 'run to walk'])
+export const whoOf = (shot, cast) => (shot?.who && cast.some((c) => c.id === shot.who) ? shot.who : cast[0]?.id)
+export function inShot(shot, id, cast) {
+  if (!shot || shot.card) return false
+  return whoOf(shot, cast) === id || (Array.isArray(shot.with) && shot.with.includes(id))
+}
+export function shotsFor(shots, id, cast) {
+  return shots.map((s) => {
+    if (s.card || whoOf(s, cast) === id) return s
+    return { ...s, action: MOVES.has(s.action) ? s.action : 'idle', expression: s.otherFace || 'neutral', talk: false }
+  })
 }
