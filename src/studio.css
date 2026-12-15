@@ -1040,3 +1040,15 @@ progress {
   font-size: 11px;
   word-break: break-all;
 }
+
+.sfx-library summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin: 6px 0;
+}
+.sfx-group {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+  opacity: 0.85;
+}

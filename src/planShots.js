@@ -7,7 +7,7 @@
 // The shots are planned in order, because each shot starts where the last
 // one ended. Only model backdrops (the cities) can be checked; the others are
 // built to look right from every camera.
-import { ACTIONS, CAMERAS, FACINGS, travelAt, wallAhead } from './chibi/animate.js'
+import { ACTIONS, CAMERAS, FACINGS, travelAt, wallAhead, edgeAhead } from './chibi/animate.js'
 import { EXPRESSIONS } from './chibi/face.js'
 import { TONES } from './audio/narration.js'
 import { steadyGrades } from './steadyGrade.js'
@@ -15,6 +15,8 @@ import { noDeadAir } from './deadAir.js'
 
 const OK = 0.3 // a view this bad or better is fine
 const MOVING = new Set(['walk', 'run', 'slide', 'run to walk'])
+const EDGE_FAR = 12 // metres: the end of the map closer than this, ahead of him, shows in the picture
+const EDGE_FAR_BEHIND = 25 // the same, with the camera behind him looking down the street
 const ORBITS = [0, 45, -45, 90, -90, 135, -135, 180]
 const FACING_NAMES = Object.keys(FACINGS)
 const SIDE = { 45: 'a little to the left', '-45': 'a little to the right', 90: 'from his left', '-90': 'from his right', 135: 'from behind-left', '-135': 'from behind-right', 180: 'from behind' }
@@ -39,6 +41,19 @@ function viewOf(stage, shots, i) {
       v.stuck = true
       v.bad = Math.max(v.bad, 0.6)
     }
+    // a walk or run heading for the end of the map (the empty edge comes into
+    // the picture): the route should take another street
+    // (only when the camera looks the way he goes, seeing his back: running at
+    // the camera, the end of the map is behind it and never shows)
+    if (MOVING.has(s.action) && !wallOk && k === 0.85 && s.camera !== 'pov') {
+      const back = stage.faceAway ? stage.faceAway(s.who) > 90 : true
+      const far = back ? EDGE_FAR_BEHIND : EDGE_FAR
+      const edge = edgeAhead(shots, starts[i] + len * k, far)
+      if (edge < far) {
+        v.edge = edge
+        v.bad = Math.max(v.bad, 0.45 + ((far - edge) / far) * 0.5)
+      }
+    }
     // standing with his face to a wall or a sign board, an arm's length away
     if (!wallOk && !MOVING.has(s.action) && s.action !== 'lie down' && s.camera !== 'still' && !s.card) {
       v.wall = wallAhead(shots, starts[i] + len * k)
@@ -48,8 +63,29 @@ function viewOf(stage, shots, i) {
     }
     // a close-up of someone standing must show the face, not an ear or the back of the head
     if (s.camera === 'close' && !MOVING.has(s.action) && s.facing !== 'back' && stage.faceAway) {
-      v.away = stage.faceAway()
+      v.away = stage.faceAway(s.who)
       if (v.away > 70) v.bad = Math.max(v.bad, 0.3 + (v.away - 70) / 60)
+    }
+    // whoever speaks is seen speaking: never a line said with the back to the
+    // camera (not even when the script asked for his back: the face tells it)
+    const still = !MOVING.has(s.action) && s.camera !== 'pov' && s.camera !== 'still' && !s.card
+    if (still && s.talk && stage.faceAway) {
+      const away = stage.faceAway(s.who)
+      if (away > 100) {
+        v.away = Math.max(v.away || 0, away)
+        v.backTalk = true
+        v.bad = Math.max(v.bad, 0.45 + (away - 100) / 80)
+      }
+    }
+    // standing with his back to us, facing the end of the street or a wall a few
+    // steps ahead: the picture is his back and a dead end
+    // (also when the script asked for his back: not toward a dead end)
+    if (still && !wallOk && s.action !== 'lie down' && stage.faceAway && stage.faceAway(s.who) > 110) {
+      const ahead = Math.min(wallAhead(shots, starts[i] + len * k, 5), edgeAhead(shots, starts[i] + len * k, EDGE_FAR))
+      if (ahead < EDGE_FAR) {
+        v.deadEnd = ahead
+        v.bad = Math.max(v.bad, 0.45 + (EDGE_FAR - ahead) / (EDGE_FAR * 2))
+      }
     }
     if (v.bad > worst.bad) worst = v
   }
@@ -150,6 +186,9 @@ function keepSides(stage, shots, changes) {
 function why(v) {
   if (v.stuck) return 'ran into a wall'
   if (v.wall < 2.2) return 'stood facing a wall or sign board'
+  if (v.backTalk) return 'said a line with his back to the camera'
+  if (v.edge < EDGE_FAR_BEHIND) return 'headed for the end of the map'
+  if (v.deadEnd < EDGE_FAR) return 'showed his back, facing a dead end or the end of the map'
   if (v.away > 70) return 'showed his ear or the back of his head instead of his face'
   if (v.hidden > 0.25) return `had something in front of him (${Math.round(v.hidden * 100)} % hidden)`
   if (v.empty > 0.2) return 'looked past the edge of the map'
@@ -448,6 +487,22 @@ async function planOnce(stage, input, { onProgress, findings = null } = {}) {
       carry = best.cand
       if (carry) s.turn = carry
       else delete s.turn
+      // the best way still runs at the end of the map, and we see his back: film
+      // him coming toward the camera instead (the end of the map is behind it)
+      const ahead = viewOf(stage, shots, i)
+      if (ahead.edge != null && s.facing !== 'front' && s.facing !== 'three' && s.camera !== 'pov') {
+        let pick = null
+        for (const facing of ['three', 'front']) {
+          const trial = shots.slice()
+          trial[i] = { ...s, facing }
+          const v = viewOf(stage, trial, i)
+          if (v.edge == null && v.bad < ahead.bad && (!pick || v.bad < pick.v.bad)) pick = { facing, v }
+        }
+        if (pick) {
+          changes.push(`Shot ${i + 1} ${s.action === 'run' ? 'ran' : 'walked'} toward the end of the map with the camera behind him: now he comes toward the camera, so the end of the map stays out of the picture.`)
+          s.facing = pick.facing
+        }
+      }
       // still ending at a wall: the director decides (1st pass), or he stops short of it
       if (s.wall !== 'keep' && viewOf(stage, shots, i).stuck) {
         if (findings && !s.wall) findings.push({ i, kind: `${s.action === 'run' ? 'runs' : 'walks'} into a wall and stops pushing at it` })
@@ -471,6 +526,8 @@ async function planOnce(stage, input, { onProgress, findings = null } = {}) {
       continue
     }
     const options = []
+    // a line said with his back to us (the script turned him away): turn him to face us first
+    if (before.backTalk && s.facing === 'back') options.push({ facing: 'three' }, { facing: 'front' })
     if (s.camera === 'pov' && !MOVING.has(s.action)) for (const f of FACING_NAMES) if (f !== s.facing) options.push({ facing: f })
     // standing at a wall: turn him (and the camera with him) to face the open street
     if (before.wall < 2.2) for (const d of [180, 90, -90, 135, -135, 45, -45]) options.push({ turn: norm((Number(s.turn) || 0) + d) })

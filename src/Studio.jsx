@@ -1,4 +1,4 @@
-import { Fragment as Group, useEffect, useRef, useState } from 'react'
+import { Fragment as Group, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createStage, BACKDROPS } from './chibi/stage.js'
 import { SUN_CITY_CREDIT } from './chibi/modelCity.js'
 import { planShots } from './planShots.js'
@@ -6,7 +6,9 @@ import { HAT_STYLES, HAT_LABELS, TOP_STYLES, TOP_LABELS, HAIR_CUT_LABELS, HAIR_C
 import { ACTIONS, EYES, CAMERAS, CAMERA_MOVES, FACINGS, LIGHTS, GRADES, DEFAULT_GRADE, totalSeconds, whoOf } from './chibi/animate.js'
 import { EXPRESSIONS } from './chibi/face.js'
 import { buildSoundtrack, encodeWav, LivePlayer, shotStarts, musicTracks, loadMusic, loadSteps } from './audio/soundtrack.js'
-import { effectsOf, matchEffect, sfxFiles, loadEffect, searchLinks, slugOf, isAmbience } from './audio/sfx.js'
+import { effectsOf, matchEffect, matchAll, sfxFiles, loadEffect, searchLinks, slugOf, isAmbience } from './audio/sfx.js'
+import { SFX_GROUPS, SFX_LIBRARY, isLasting } from './audio/sfxLibrary.js'
+import { liveQuiet } from './deadAir.js'
 import { LANGS, VOICES, MOODS, PAUSES, TONES, SAMPLE_SCRIPT, LINE_DELAY, speakLine, narrationStatus, defaultVoice, isVoice, toneFor } from './audio/narration.js'
 import Notes from './Notes.jsx'
 import { drawOverlay, spokenLine, spokenParts, captionsFor, DEFAULT_NAME } from './overlay.js'
@@ -82,6 +84,7 @@ function castFrom(saved) {
 const castInfo = (cast) => cast.map((m) => ({ id: m.id, name: String(m.name || '').trim() || DEFAULT_NAME, gender: m.gender }))
 // the backdrops that are whole towns (model maps): stories move between places in them
 const BIG_MAPS = new Set(['street', 'neighbourhood', 'sun city strip'])
+const MOVING_ACTIONS = new Set(['walk', 'run', 'slide', 'run to walk'])
 const memberOf = (cast, shot) => cast.find((m) => m.id === whoOf(shot, cast)) || cast[0]
 const nameOf = (m) => String(m?.name || '').trim() || DEFAULT_NAME
 const pick = (c) => Object.fromEntries(EDITABLE.filter((k) => k in c).map((k) => [k, c[k]]))
@@ -175,7 +178,10 @@ export default function Studio() {
   const coverRef = useRef(false) // something still rendering: hold the video at its place, silent
   const playingRef = useRef(true)
   const timeRef = useRef(0)
-  const [time, setTime] = useState(0)
+  // the playback time lives outside React's state: only the seek bar and the
+  // clock show it, so they alone redraw while a video plays (not the whole studio)
+  const [playTime] = useState(timeStore)
+  const setTime = playTime.set
   // index of the still shot whose camera and character start are being placed
   const [placingIdx, setPlacingIdx] = useState(null)
   const placingRef = useRef(null)
@@ -287,10 +293,13 @@ export default function Studio() {
 
   // Narrator lines + sound effects, mixed into one soundtrack (rebuilt when the shots or settings change).
   const sound = look.sound || DEFAULT_SOUND
-  const soundKey = JSON.stringify([shots, sound, look.backdrop, look.cast.map((m) => [m.id, m.name, m.gender, m.voice, m.pitch]), sfxLib.files.map((f) => f.file)])
-  function getSoundtrack() {
-    if (soundtrackRef.current?.key === soundKey) return soundtrackRef.current.promise
-    const snapShots = shots
+  const keyOf = (list) => JSON.stringify([list, sound, look.backdrop, look.cast.map((m) => [m.id, m.name, m.gender, m.voice, m.pitch]), sfxLib.files.map((f) => f.file)])
+  const soundKey = keyOf(shots)
+  // list: the shots to make it for (the render passes the shots it just planned)
+  function getSoundtrack(list = shots) {
+    const key = keyOf(list)
+    if (soundtrackRef.current?.key === key) return soundtrackRef.current.promise
+    const snapShots = list
     const snapSound = sound
     const snapCast = look.cast
     const snapWho = { cast: castInfo(snapCast) }
@@ -358,13 +367,16 @@ export default function Studio() {
       if (snapSound.effects) {
         sfx = new Map()
         for (const fx of effectsOf(snapShots)) {
-          const file = matchEffect(fx.name, snapLib)
-          if (!file) continue
-          try {
-            sfx.set(fx.name, await loadEffect(file))
-          } catch (error) {
-            problems.push(error.message)
+          // up to 4 of the user's files for it, so a sound heard twice is not the same clip
+          const loaded = []
+          for (const file of matchAll(fx.name, snapLib).slice(0, 4)) {
+            try {
+              loaded.push(await loadEffect(file))
+            } catch (error) {
+              problems.push(error.message)
+            }
           }
+          if (loaded.length) sfx.set(fx.name, loaded)
         }
       }
       soundProgress(0.9)
@@ -386,7 +398,7 @@ export default function Studio() {
         : null
       return { buffer, captions, problems: [...new Set(problems)] }
     })()
-    soundtrackRef.current = { key: soundKey, promise }
+    soundtrackRef.current = { key, promise }
     return promise
   }
   useEffect(() => {
@@ -553,13 +565,69 @@ export default function Studio() {
   // the shot planner's last report: { changes: [text], undo: shots before | null }
   const [planNote, setPlanNote] = useState(null)
   const [checking, setChecking] = useState(false)
+
+  // Each spoken shot as long as its line really is, plus a short beat. The
+  // writer can only guess how long a line takes; the voices speak faster than
+  // its guess, which left seconds of silence after most lines. The voices made
+  // here are kept for the soundtrack. Only shortens (a line too long for its
+  // shot is sped up when it is spoken). Returns { shots, note }.
+  async function fitToVoice(list, castList = look.cast) {
+    const snd = look.sound || DEFAULT_SOUND
+    if (!snd.narrator) return { shots: list, note: null }
+    const lang = snd.lang
+    const who = { cast: castInfo(castList) }
+    const out = list.slice()
+    const cut = []
+    // seconds of silence left in each shot (a silent shot is all silence)
+    const quiet = list.map((s) => (s.card ? 0 : Number(s.seconds) || 0))
+    await Promise.all(
+      list.map(async (s, i) => {
+        if (s.card) return
+        const { line, tag, talk } = spokenParts(list, i, lang, who)
+        if (!line) return
+        try {
+          const tone = toneFor(s, talk, snd.mood)
+          const m = talk ? memberOf(castList, s) : null
+          const buf = m ? await speakLine(lang, m.voice[lang], line, 30, tone, snd.pause, m.pitch) : await speakLine(lang, snd.voice[lang], line, 30, tone, snd.pause)
+          const tagBuf = tag ? await speakLine(lang, snd.voice[lang], tag, 30, 'story', snd.pause) : null
+          const said = LINE_DELAY + buf.duration + (tagBuf ? 0.12 + tagBuf.duration : 0)
+          // a beat after the line: longer on the cliffhanger, and while walking (the picture moves on its own)
+          const hold = s.part === 'cliffhanger' ? 1.5 : MOVING_ACTIONS.has(s.action) ? 1 : 0.6
+          const want = Math.max(1.5, Math.ceil((said + hold) * 4) / 4)
+          if (want < (Number(s.seconds) || 0) - 0.4) {
+            out[i] = { ...s, seconds: want }
+            cut.push(i + 1)
+          }
+          quiet[i] = (Number(out[i].seconds) || 0) - said
+        } catch {
+          // the line is tried again when the soundtrack is made (and reported there)
+        }
+      }),
+    )
+    cut.sort((a, b) => a - b)
+    // the quiet that stays is not dead: the scene's sound carries on, the camera pushes in
+    const have = new Set(SFX_LIBRARY.filter((it) => matchEffect(it.name, sfxLib.files)).map((it) => it.name))
+    const live = liveQuiet(out, quiet, have, isLasting)
+    const notes = []
+    if (cut.length) notes.push(`Narrator: shot${cut.length > 1 ? 's' : ''} ${cut.join(', ')} now end${cut.length > 1 ? '' : 's'} a beat after the line is said (no long silence after it).`)
+    if (live.changed.length) notes.push(`Quiet moments: shot${live.changed.length > 1 ? 's' : ''} ${live.changed.join(', ')} keep${live.changed.length > 1 ? '' : 's'} the scene's sound going and the camera slowly pushing in, so the silence is not dead.`)
+    return { shots: live.shots, note: notes.join(' ') || null }
+  }
+
   const checkShots = async () => {
     finishPlacing()
     setChecking(true)
     try {
       const before = shots
-      const plan = await planShots(stageRef.current, before, { review: reviewShots, nameOf: castName })
+      const fit = await fitToVoice(before)
+      const plan = await planShots(stageRef.current, fit.shots, { review: reviewShots, nameOf: castName })
+      if (fit.note) plan.changes.unshift(fit.note)
       if (!plan.checked) {
+        if (fit.note) {
+          setShots(fit.shots)
+          setPlanNote({ changes: [fit.note], undo: before })
+          return
+        }
         setPlanNote({ changes: ['Only the city backdrops (street, neighbourhood, sun city strip) can be checked; the others look right from every camera.'], undo: null })
         return
       }
@@ -590,6 +658,8 @@ export default function Studio() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt,
+          // the library sounds already downloaded: the writer prefers these
+          sfxHave: SFX_LIBRARY.filter((it) => matchEffect(it.name, sfxLib.files)).map((it) => it.name),
           backdrop: look.backdrop,
           bigMap: BIG_MAPS.has(look.backdrop), // a whole town: the story uses several places in it
           name: nameOf(look.cast[0]),
@@ -643,7 +713,9 @@ export default function Studio() {
         const m = cast.find((c) => c.id === id)
         return m ? nameOf(m) : castName(id)
       }
-      const plan = await planShots(stageRef.current, named, { review: reviewShots, nameOf: named2 })
+      const fit = await fitToVoice(named, cast)
+      const plan = await planShots(stageRef.current, fit.shots, { review: reviewShots, nameOf: named2 })
+      if (fit.note) plan.changes.unshift(fit.note)
       setShots(plan.shots)
       seek(0)
       setPlaying(true)
@@ -784,7 +856,7 @@ export default function Studio() {
     const stage = stageRef.current
     if (!stage || renderingRef.current) return
     const [width, height] = SIZES[size]
-    const frames = Math.round(total * fps)
+    let frames = Math.round(total * fps)
     finishPlacing()
     renderingRef.current = true
     playerRef.current.stop()
@@ -816,12 +888,15 @@ export default function Studio() {
       await stage.backdropReady() // a model backdrop (street) loads in the background
       // look at every shot on the map first; fix views of blank walls or nothing, then render
       phase('Rendering shot plan', 0)
-      const plan = await planShots(stage, shotsRef.current, { review: reviewShots, nameOf: castName, onProgress: (i, n) => phase('Rendering shot plan', n ? i / n : 1) })
+      const fit = await fitToVoice(shotsRef.current)
+      const plan = await planShots(stage, fit.shots, { review: reviewShots, nameOf: castName, onProgress: (i, n) => phase('Rendering shot plan', n ? i / n : 1) })
       // only report what is new (the plan is the same as last time: nothing to say)
-      if (plan.checked && JSON.stringify(plan.shots) !== JSON.stringify(shotsRef.current)) {
+      if (fit.note) plan.changes.unshift(fit.note)
+      if (JSON.stringify(plan.shots) !== JSON.stringify(shotsRef.current)) {
         setPlanNote({ changes: plan.changes, undo: shotsRef.current })
         shotsRef.current = plan.shots
         setShots(plan.shots)
+        frames = Math.round(totalSeconds(plan.shots) * fps) // the plan may have made shots shorter
       } else if (plan.changes.some((c) => c.includes('left as it is'))) setPlanNote({ changes: plan.changes.filter((c) => c.includes('left as it is')), undo: null })
       const start = await fetch('/api/render/start', {
         method: 'POST',
@@ -838,7 +913,7 @@ export default function Studio() {
       canvas.height = gl.height
       const g = canvas.getContext('2d')
       phase('Rendering sound')
-      const track = await getSoundtrack() // the voice, so subtitles match it in the video too
+      const track = await getSoundtrack(shotsRef.current) // the voice, so subtitles match it in the video too
       phase('Rendering video', 0)
       const opts = { ...overlayOptions(lookRef.current), captions: track.captions }
       let pending = null
@@ -855,7 +930,7 @@ export default function Studio() {
       }
       if (pending) await pending
 
-      const { buffer } = await getSoundtrack()
+      const { buffer } = await getSoundtrack(shotsRef.current)
       if (buffer && (sound.narrator || sound.effects || sound.music)) {
         phase('Rendering final mix', 0)
         const up = await fetch(`/api/render/${info.id}/audio`, { method: 'POST', body: encodeWav(buffer) })
@@ -892,17 +967,23 @@ export default function Studio() {
                 {shotStarts(shots).starts.slice(1).map((t, i) => (
                   <span key={i} className="player-mark" style={{ left: (t / (total || 1)) * 100 + '%' }} />
                 ))}
-                <div className="player-fill" style={{ width: (Math.min(time, total) / (total || 1)) * 100 + '%' }} />
-                <input
-                  type="range"
-                  min={0}
-                  max={total}
-                  step={0.01}
-                  value={Math.min(time, total)}
-                  onChange={(e) => seek(Number(e.target.value))}
-                  disabled={!shots.length}
-                  aria-label="Seek"
-                />
+                <PlayTime store={playTime}>
+                  {(time) => (
+                    <>
+                      <div className="player-fill" style={{ width: (Math.min(time, total) / (total || 1)) * 100 + '%' }} />
+                      <input
+                        type="range"
+                        min={0}
+                        max={total}
+                        step={0.01}
+                        value={Math.min(time, total)}
+                        onChange={(e) => seek(Number(e.target.value))}
+                        disabled={!shots.length}
+                        aria-label="Seek"
+                      />
+                    </>
+                  )}
+                </PlayTime>
               </div>
               <div className="player-row">
                 <button className="player-btn" onClick={togglePlay} disabled={!shots.length} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
@@ -919,10 +1000,16 @@ export default function Studio() {
                     <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" /></svg>
                   )}
                 </button>
-                <span className="player-time">
-                  {clock(time)} / {clock(total)}
-                </span>
-                <span className="player-shot">{shots.length ? `Shot ${shotAt(shots, time) + 1} of ${shots.length}` : 'No shots'}</span>
+                <PlayTime store={playTime}>
+                  {(time) => (
+                    <>
+                      <span className="player-time">
+                        {clock(time)} / {clock(total)}
+                      </span>
+                      <span className="player-shot">{shots.length ? `Shot ${shotAt(shots, time) + 1} of ${shots.length}` : 'No shots'}</span>
+                    </>
+                  )}
+                </PlayTime>
                 <span className="spacer" />
                 <button className="player-btn" onClick={toggleFullscreen} title="Fullscreen (F)">
                   <svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -1356,6 +1443,7 @@ export default function Studio() {
             Sound effects (footsteps on {surfaceOf(look.backdrop)}{look.backdrop === 'filipino night' ? ', night insects, frogs, owl, tuko, breeze' : ''}, and the script's effects below)
           </label>
           <ScriptEffects shots={shots} lib={sfxLib} onCheck={checkSfx} />
+          <SfxLibrary lib={sfxLib} onCheck={checkSfx} />
           {voiceReady === false && (
             <p className="error">
               The narrator voices are not ready. Start the studio with npm run studio, then try again.
@@ -1575,6 +1663,27 @@ const CAMERA_HELP = [
   'pov: through his eyes. Discovering something, looking into the dark, searching, running away.',
 ].join('\n')
 
+// The playback time, for the few things that show it (see playTime above).
+function timeStore() {
+  let t = 0
+  const subs = new Set()
+  return {
+    get: () => t,
+    set: (v) => {
+      if (v === t) return
+      t = v
+      subs.forEach((f) => f())
+    },
+    subscribe: (f) => {
+      subs.add(f)
+      return () => subs.delete(f)
+    },
+  }
+}
+function PlayTime({ store, children }) {
+  return children(useSyncExternalStore(store.subscribe, store.get))
+}
+
 function Select({ label, value, options, onChange, disabled = false, title }) {
   return (
     <label className="select" title={title}>
@@ -1587,6 +1696,64 @@ function Select({ label, value, options, onChange, disabled = false, title }) {
         ))}
       </select>
     </label>
+  )
+}
+
+// The studio's sound library as a download checklist: what each sound is for,
+// ✓ when a file for it is in sound/sfx, else the name to save it as and where to
+// look. The script writer uses these names (the downloaded ones first).
+function SfxLibrary({ lib, onCheck }) {
+  const have = SFX_LIBRARY.filter((it) => matchEffect(it.name, lib.files)).length
+  return (
+    <details className="sfx-list sfx-library">
+      <summary>
+        Sound library: {have} of {SFX_LIBRARY.length} downloaded
+      </summary>
+      <small className="said">
+        Download any of these into <code>{lib.dir || 'sound/sfx'}</code>, saved under the name shown (or any name with its words, e.g.
+        wind-howling.mp3 for "long wind"). The AI writer uses the ones you have. Pixabay sounds and Freesound CC0 sounds need no credit.
+      </small>
+      <div className="sfx-head">
+        <span />
+        <button type="button" className="ghost" onClick={onCheck} title="Look in the sound effects folder again (after you add files)">
+          Check again
+        </button>
+      </div>
+      {SFX_GROUPS.map((g) => (
+        <div key={g.group}>
+          <b className="sfx-group">{g.group}</b>
+          <ul>
+            {g.items.map((it) => {
+              const file = matchEffect(it.name, lib.files)
+              return (
+                <li key={it.name} className={file ? 'found' : 'missing'}>
+                  {file ? '✓ ' : ''}
+                  <b>{it.name}</b> <small>{it.use}</small>
+                  {file ? (
+                    <div className="sfx-file">
+                      {file}
+                      {matchAll(it.name, lib.files).length > 1 ? ` (+${matchAll(it.name, lib.files).length - 1} more, taken in turn)` : ''}
+                    </div>
+                  ) : (
+                    <div className="sfx-missing">
+                      <code>{slugOf(it.name)}.mp3</code> ·{' '}
+                      {searchLinks(it.name, it.search).map((l, k) => (
+                        <Group key={l.site}>
+                          {k ? ' · ' : ''}
+                          <a href={l.url} target="_blank" rel="noopener noreferrer">
+                            {l.site}
+                          </a>
+                        </Group>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ))}
+    </details>
   )
 }
 
@@ -1622,7 +1789,7 @@ function ScriptEffects({ shots, lib, onCheck }) {
               ) : (
                 <div className="sfx-missing">
                   Missing: save it as <code>{slugOf(fx.name)}.mp3</code> in <code>{lib.dir || 'sound/sfx'}</code>. Find one on{' '}
-                  {searchLinks(fx.name).map((l, k) => (
+                  {searchLinks(fx.name, SFX_LIBRARY.find((it) => it.name === fx.name)?.search).map((l, k) => (
                     <Group key={l.site}>
                       {k ? ' or ' : ''}
                       <a href={l.url} target="_blank" rel="noopener noreferrer">

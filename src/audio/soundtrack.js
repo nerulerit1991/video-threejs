@@ -381,7 +381,7 @@ export async function buildSoundtrack(shots, lines, { night = true, effects = tr
       if (s.expression === 'surprised') rustle(ctx, sfx, noise, starts[i] + 0.15, r, 0.8, 0.55)
     })
 
-    // the script's sound effects (scriptFx: Map name -> { buffer, level }, the user's files)
+    // the script's sound effects (scriptFx: Map name -> { buffer, level } or a list of them, the user's files)
     if (scriptFx?.size) addEffects(ctx, shots, starts, total, scriptFx, amb, sfxBus(ctx, master))
 
     if (night) {
@@ -434,7 +434,8 @@ function sfxBus(ctx, master) {
   g.connect(master)
   return g
 }
-export const isLasting = (name) => /\b(wind|winds|breeze|rain|crowd|traffic|birds?|insects?|crickets?|river|stream|waves?|sea|ocean|storm|fire|hum|ambience|ambient|city|street|night|forest|room tone)\b/.test(name)
+export { isLasting } from './sfxLibrary.js'
+import { isLasting } from './sfxLibrary.js'
 
 // A lasting sound (wind, rain) plays under every shot that names it, as one
 // stretch across shots in a row (text cards between them do not break it),
@@ -446,8 +447,10 @@ function addEffects(ctx, shots, starts, total, sfx, amb, bus) {
   const names = new Set()
   for (const s of shots) for (const n of s.sfx || []) names.add(String(n).toLowerCase().trim())
   for (const name of names) {
-    const fx = sfx.get(name)
-    if (!fx) continue
+    // one file, or several (the user's variants: each stretch or hit takes the next one)
+    const all = [].concat(sfx.get(name) || [])
+    if (!all.length) continue
+    let turn = 0
     const has = (s) => (s.sfx || []).some((n) => String(n).toLowerCase().trim() === name)
     if (isLasting(name)) {
       // stretches: shots in a row that name it (cards carry it on)
@@ -461,6 +464,7 @@ function addEffects(ctx, shots, starts, total, sfx, amb, bus) {
         while (j + 1 < shots.length && (has(shots[j + 1]) || (shots[j + 1].card && shots[j + 2] && has(shots[j + 2])))) j++
         const t0 = starts[i]
         const t1 = Math.min(total, end(j))
+        const fx = all[turn++ % all.length]
         const g = ctx.createGain()
         const peak = AMBIENCE_GAIN * fx.level
         const fadeIn = Math.min(AMB_FADE_IN, (t1 - t0) / 3)
@@ -484,6 +488,7 @@ function addEffects(ctx, shots, starts, total, sfx, amb, bus) {
       if (s.card || !has(s)) return
       const t0 = starts[i] + HIT_DELAY
       if (t0 >= total) return
+      const fx = all[turn++ % all.length]
       const stopAt = Math.min(total, t0 + fx.buffer.duration, end(i) + HIT_TAIL)
       const g = ctx.createGain()
       const peak = HIT_GAIN * fx.level

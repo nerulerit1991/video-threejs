@@ -10,6 +10,7 @@ export const VOICES = {
     ['fil-PH-AngeloNeural', 'Angelo (lalaki, Filipino)'],
   ],
   en: [
+    ['chatterbox', 'Chatterbox (most human, emotional; runs on this PC, slower)'],
     ['en-US-AvaMultilingualNeural', 'Ava (US, female, natural)'],
     ['en-US-AndrewMultilingualNeural', 'Andrew (US, male, natural)'],
     ['en-US-EmmaMultilingualNeural', 'Emma (US, female, soft)'],
@@ -19,6 +20,7 @@ export const VOICES = {
   ],
 }
 
+// (English starts on Chatterbox: the most human voice)
 export const defaultVoice = (lang) => VOICES[lang][0][0]
 export const isVoice = (lang, voice) => VOICES[lang].some(([k]) => k === voice)
 

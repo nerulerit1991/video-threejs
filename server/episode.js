@@ -8,6 +8,7 @@
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { steadyGrades } from '../src/steadyGrade.js'
 import { noDeadAir } from '../src/deadAir.js'
+import { SFX_GROUPS, SFX_NAMES, sfxBudget } from '../src/audio/sfxLibrary.js'
 
 // Env vars set when this server is started from inside another Claude Code
 // session (e.g. the desktop app) make the SDK expect host-provided auth and
@@ -19,7 +20,7 @@ const MAX_PROMPT = 4000
 const MAX_SHOTS = 20
 const MAX_CAST = 4
 // About how fast the narrator speaks (words per second) at the storytelling pace.
-const WORDS_PER_SEC = { tl: 2.2, en: 2.5 }
+const WORDS_PER_SEC = { tl: 2.7, en: 2.7 } // measured on the edge voices (about 2.6 to 3)
 const LINE_DELAY = 0.25 // the line starts this long into its shot (narration.js)
 
 // Who can be on screen: one chibi, or a small cast (each with a fixed look and voice).
@@ -117,6 +118,17 @@ export function wrongPlaces(shots, backdrop) {
   return PLACE_WORDS.filter((p) => !p.fits.includes(backdrop) && p.words.some((w) => new RegExp(`(^|[^\\p{L}])${w}($|[^\\p{L}])`, 'u').test(text))).map((p) => p.kind)
 }
 
+// the sound library for the prompt, the downloaded ones marked
+// (when the user has downloaded sounds, only those, each with what it is for)
+function sfxMenu(have = new Set()) {
+  return SFX_GROUPS.map((g) => {
+    const items = g.items.filter((it) => !have.size || have.has(it.name))
+    return items.length ? `    ${g.group}: ${items.map((it) => `"${it.name}" (${it.use})`).join('; ')}` : ''
+  })
+    .filter(Boolean)
+    .join('\n')
+}
+
 function systemPrompt(opts) {
   const list = (a) => a.map((v) => `"${v}"`).join(', ')
   return `You are the director of a short animated episode made in "Chibi Studio".
@@ -148,6 +160,8 @@ Each shot is a few seconds of what the character does. Fields (use only the list
   the ground), "close slowly" = falling asleep or fainting, "closed" = eyes shut the whole shot. Leave it out for normal eyes.
 - "expression": one of ${list(opts.expressions)}.
 - "facing": one of ${list(opts.facings)}. "side" and "left" walk sideways across the scene (best for walking and running); "back" walks away into the backdrop; "front" faces the camera; "three" is a three-quarter view.
+  "back" only for a silent moment (he walks off, or looks at something far ahead); NEVER on a shot where he talks or calls
+  out (talk true): the viewer must see the face of whoever speaks. Never his back to us at the end of a street or at a wall.
 - "camera": one of ${list(opts.cameras)}. Pick it by what the moment is FOR (the director's rules below), never at random.
 
 CAMERA RULES (every shot follows one of these; say to yourself why this camera, for this beat):
@@ -195,10 +209,21 @@ CAMERA RULES (every shot follows one of these; say to yourself why this camera, 
   "urgent", "whisper", "angry". Give every line its emotion: calm "story" at the start, "mysterious" when something is off,
   "tense" as it builds, "urgent" while running, "whisper" when hiding, a character's line with what they feel ("urgent" for
   'Tulong!', "scary" for a trembling 'Sino ka?').
-- "sfx" (optional): 0 to 2 sound effects for the shot, each a short name a sound-effects library would have, in English:
-  "long wind", "distant dog bark", "door creak", "thunder", "glass breaking", "heartbeat". Only when the story needs one (a
-  sound the characters react to, or one that sets the mood of a scene), and only sounds that belong in THE PLACE above.
-  A sound that lasts (wind, rain, crowd, traffic) is named on every shot it plays under. Leave it out otherwise.
+- "sfx" (optional): 0 to 2 sound effects for the shot, named EXACTLY as in the sound library below${opts.sfxHave?.size ? ', and only ones it lists' : ''}.
+  PLAN THE SOUND WHEN YOU PLAN THE SCENE: ask what the viewer should HEAR in this place at this moment, and write the story
+  so the sounds have a reason (a door creaks, so he turns; the wind is the only sound in the empty street; a phone rings
+  in the silence). Two kinds:
+  - a LASTING sound (a bed: wind, rain, traffic, crowd, a drone, a heartbeat, crickets) sets the mood of a scene. Name it on
+    every shot of the scene it plays under. At most ONE per scene, and only when the scene feels empty without it.
+  - a HIT (a door creak, a twig snap, a stinger, a whoosh, a boing) plays once, on the shot where it happens. Save hits for
+    the moments that matter: a sound a character reacts to, a reveal, a scare, a joke landing, the cliffhanger. At most
+    about one hit for every four shots, never in two shots in a row, never two in one shot.
+  DON'T OVERUSE THEM: silence is a sound too. A quiet beat before a scare makes the scare. Most shots have no hit; some scenes
+  have no lasting sound at all. Never a sound that does not belong in THE PLACE above (no sea on a city street), never one
+  that fights the line being said, and footsteps and the night barrio's insects are made by the studio: never name them.
+  Vary them across the episode (not the same hit three times).
+  THE SOUND LIBRARY${opts.sfxHave?.size ? " (the user's downloaded sounds: use ONLY these)" : ''}:
+${sfxMenu(opts.sfxHave)}
 
 TEXT CARDS: a shot can be just words on a black screen. A card has no picture and no narration; the other fields are ignored.
 Give every card a "kind", the reason it is there. Use a card for exactly these four reasons, every time one comes up:
@@ -363,7 +388,7 @@ const TONES = ['story', 'warm', 'calm', 'happy', 'excited', 'sad', 'scary', 'mys
 // No dead air: a shot with a line holds only a beat after it (longer when he is
 // moving through the place, or for the held last shot). A silent shot is a short
 // beat of tension, never a long empty wait, and never three in a row at length.
-const HOLD = { still: 0.9, moving: 1.8, cliffhanger: 2.5 }
+const HOLD = { still: 0.6, moving: 1.2, cliffhanger: 2 }
 const SILENT_MAX = { setup: 3.5, curiosity: 3, rising: 2.5, climax: 2.5, cliffhanger: 3.5 }
 const PART_AT = [0.25, 0.4, 0.75, 0.9] // where each part ends, as a share of the picture shots
 const PART_SECONDS = { setup: [3, 7], curiosity: [2.5, 5], rising: [2, 5], climax: [1.5, 3], cliffhanger: [3, 6] }
@@ -716,6 +741,8 @@ export function createEpisodeRoutes(root, sendJson) {
       name: String(body.name || 'Kiko').replace(/[^\p{L}\p{N} .'-]/gu, '').trim().slice(0, 30) || 'Kiko',
       cast: castList(body),
       bigMap: body.bigMap === true,
+      // the library sounds the user has downloaded (a Set: may be empty)
+      sfxHave: new Set((Array.isArray(body.sfxHave) ? body.sfxHave : []).filter((n) => SFX_NAMES.includes(n))),
       minShots: 8,
       maxShots: 14,
     }
@@ -771,7 +798,9 @@ export function createEpisodeRoutes(root, sendJson) {
       }
       // the cast as the AI wrote it: the app's characters, plus anyone the story adds
       let cast = mergeCast(opts.cast, data.cast)
-      let shots = steadyGrades(cleanShots(data.shots, { ...opts, cast })).shots
+      // sound effects: the library's (the user's own when they have some), and not too many
+      const budget = (list) => sfxBudget(list, opts.sfxHave).shots
+      let shots = budget(steadyGrades(cleanShots(data.shots, { ...opts, cast })).shots)
       // the story must happen on the backdrop: a script that still shows a place
       // the backdrop cannot (a forest on a city street) is sent back once
       let wrong = wrongPlaces(shots, opts.backdrop)
@@ -785,7 +814,7 @@ export function createEpisodeRoutes(root, sendJson) {
         try {
           const fixed = parseJson(again.text)
           const fixedCast = mergeCast(opts.cast, fixed.cast)
-          const fixedShots = steadyGrades(cleanShots(fixed.shots, { ...opts, cast: fixedCast })).shots
+          const fixedShots = budget(steadyGrades(cleanShots(fixed.shots, { ...opts, cast: fixedCast })).shots)
           data = fixed
           cast = fixedCast
           shots = fixedShots

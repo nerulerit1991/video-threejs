@@ -418,6 +418,21 @@ function animeHairline(a) {
   return 0.55 + (-0.5 - 0.55) * smooth(0.6, 2.6, t)
 }
 
+// The back of the head down to the nape: a layer of hair just outside the
+// skin. The cap and the back locks stop halfway down the back of the skull,
+// and their tips ended just under the skin there (dark spots through the skin,
+// bare skin below). Behind the ears only (the ears and the face stay clear);
+// the hairline dips lowest at the middle of the nape.
+const NAPE = { from: 1.95, full: 2.35, low: -0.7, high: -0.3, thick: 0.055 }
+function napeHair(x, y, z, a) {
+  const t = abs(a)
+  if (t < NAPE.from - 0.15 || y > 0.45 || y < NAPE.low - 0.15) return Infinity
+  const shell = skin(x, y, z) - NAPE.thick
+  const line = NAPE.high + (NAPE.low - NAPE.high) * smooth(NAPE.from, Math.PI, t) // the nape hairline
+  const side = (NAPE.from - t) * 1.05 // fades in behind the ears
+  return smax(smax(shell, line - y, 0.05), side, 0.08)
+}
+
 function drawnLocks() {
   return CUT === 'swept' ? SWEPT_LOCKS : CUT === 'spiky' ? SPIKY_LOCKS : CUT === 'buzz' ? [] : MESSY_LOCKS
 }
@@ -438,7 +453,7 @@ export function hair(x, y, z) {
     let locks = Infinity
     for (const L of drawnLocks()) locks = smin(locks, sdLock(L, x, y, z, 0.05), 0.05)
     // leave the ears showing
-    return smax(smin(cap, locks, 0.08), -earGap(x, y, z), 0.06)
+    return smax(smin(smin(cap, locks, 0.08), napeHair(x, y, z, a), 0.06), -earGap(x, y, z), 0.06)
   }
   if (STYLE === 'anime') {
     let cap = sdEllipsoid(x, y - 0.2, z + 0.02, 1.05, 1.13, 1.06)

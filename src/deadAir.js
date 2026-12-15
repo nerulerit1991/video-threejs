@@ -4,7 +4,7 @@
 // shot in a row is cut short. Used by the AI episode writer (server) and by the
 // shot planner (so shot lists written by hand get it too). Pure: no imports.
 
-const WORDS_PER_SEC = { tl: 2.2, en: 2.5 }
+const WORDS_PER_SEC = { tl: 2.7, en: 2.7 } // measured on the edge voices (about 2.6 to 3)
 const LINE_START = 0.25 // a line starts this long into its shot (LINE_DELAY)
 const MOVING = new Set(['walk', 'run', 'run to walk', 'slide'])
 // after the line: a beat to let it land (more when he is moving through the place)
@@ -53,4 +53,41 @@ export function noDeadAir(input) {
     return s
   })
   return { shots, changed }
+}
+
+/*
+ * A quiet moment that stays (a beat after a line, a silent look) must not feel
+ * dead. Without changing the story, each shot with at least QUIET_MIN seconds
+ * of silence gets life:
+ *   - the scene's lasting sound (wind, crickets, a drone) carries on under it
+ *   - in a mysterious, tense or scary moment with no sound: a suspense drone
+ *   - the camera, if it stands still, slowly pushes in
+ * quiet: seconds of silence in each shot (by index). have: Set of sound names
+ * the user has files for. Returns { shots, changed: [shot numbers] }.
+ */
+const QUIET_MIN = 2
+const TENSE = new Set(['mysterious', 'tense', 'scary', 'whisper'])
+const STILL_ACTIONS = new Set(['idle', 'wave', 'lie down'])
+export function liveQuiet(shots, quiet, have = new Set(), isLasting = () => false) {
+  // the lasting sound each scene already uses
+  const bed = new Map()
+  for (const s of shots) if (!s.card) for (const n of s.sfx || []) if (isLasting(n) && !bed.has(s.scene)) bed.set(s.scene, n)
+  const changed = []
+  const out = shots.map((s, i) => {
+    if (s.card || (quiet[i] || 0) < QUIET_MIN) return s
+    const next = { ...s }
+    const sfx = s.sfx || []
+    if (!sfx.some(isLasting)) {
+      const carry = bed.get(s.scene) || (TENSE.has(s.tone) && have.has('suspense drone') ? 'suspense drone' : null)
+      if (carry && sfx.length < 2) {
+        next.sfx = [carry, ...sfx]
+        if (!bed.has(s.scene)) bed.set(s.scene, carry)
+      }
+    }
+    if ((!s.move || s.move === 'none') && s.camera !== 'pov' && s.camera !== 'still' && STILL_ACTIONS.has(s.action || 'idle')) next.move = 'zoom'
+    if (JSON.stringify(next) === JSON.stringify(s)) return s
+    changed.push(i + 1)
+    return next
+  })
+  return { shots: out, changed }
 }

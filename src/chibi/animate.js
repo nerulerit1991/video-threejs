@@ -356,6 +356,22 @@ export function wallAhead(shots, t, far = 2.2) {
   return Infinity
 }
 
+// How far ahead (along the way he faces at time t) the map's ground ends: the
+// edge of the map, a gap, the sea. Infinity if it goes on past `far`. Walls and
+// buildings do not count here (see wallAhead).
+export function edgeAhead(shots, t, far = 12) {
+  if (!OBSTACLES?.walkable || !shots.length) return Infinity
+  const o = OBSTACLES
+  const P = o.period
+  const { x, z, heading } = travelAt(shots, t)
+  for (let d = 0.5; d <= far; d += 0.5) {
+    const wx = x + Math.sin(heading) * d + o.offsetX
+    const px = P ? ((wx % P) + P) % P : wx
+    if (!o.walkable(px, z + Math.cos(heading) * d)) return d
+  }
+  return Infinity
+}
+
 // { x, z } travelled by time t, and heading: the way the body faces (radians).
 export function travelAt(shots, t) {
   if (!shots.length) return { x: 0, z: 0, heading: 0 }

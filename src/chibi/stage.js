@@ -1206,8 +1206,9 @@ export function createStage(canvasParent) {
     },
     // how far the shot's character turns their face from the camera, in degrees
     // (0 = looking into the lens, 90 = profile, 180 = the back of the head)
-    faceAway() {
-      const h = chibi.joints.head
+    faceAway(id) {
+      const who = (id && members.find((m) => m.id === id)?.chibi) || chibi
+      const h = who.joints.head
       h.updateWorldMatrix(true, false)
       const fwd = new THREE.Vector3(0, 0, 1).transformDirection(h.matrixWorld).setY(0)
       const to = new THREE.Vector3().setFromMatrixPosition(h.matrixWorld)

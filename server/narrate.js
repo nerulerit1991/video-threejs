@@ -2,13 +2,16 @@
 //  - Both languages: Microsoft Edge speech (fil-PH and en-US neural voices),
 //    free and key-free. The same voices Azure sells, read aloud without an account.
 //    Only the narration text leaves this PC; nothing is stored by us.
+//  - English, "chatterbox": Chatterbox (Resemble AI, MIT), on this PC's GPU: the
+//    most human, emotional English voice; slower (seconds a line, a minute to load).
+//    If it fails, the line is said by Edge's Andrew instead.
 //  - English fallback: Kokoro-82M, offline on this PC, used if Edge cannot be reached.
 // Results are cached on disk by (engine, voice, speed, text), so a line is only
 // synthesised once.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, stat } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -22,6 +25,7 @@ const PYTHON = process.env.PYTHON_PATH || venv || 'python'
 export const VOICES = {
   tl: ['fil-PH-BlessicaNeural', 'fil-PH-AngeloNeural'],
   en: [
+    'chatterbox',
     'en-US-AvaMultilingualNeural',
     'en-US-AndrewMultilingualNeural',
     'en-US-EmmaMultilingualNeural',
@@ -53,14 +57,19 @@ function pythonWorker(script, label) {
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i)
       buf = buf.slice(i + 1)
+      // a line that is not a reply (a library printing something) is only logged:
+      // it must not be taken as the answer to the next request
+      let r
+      try {
+        r = JSON.parse(line)
+      } catch {
+        log = (log + line + '\n').slice(-2000)
+        continue
+      }
+      if (!r || typeof r.ok !== 'boolean') continue
       const job = waiting.shift()
       if (!job) continue
-      try {
-        const r = JSON.parse(line)
-        r.ok ? job.resolve() : job.reject(new Error(`${label}: ${r.error}`))
-      } catch {
-        job.reject(new Error(`${label} sent a bad reply.`))
-      }
+      r.ok ? job.resolve() : job.reject(new Error(`${label}: ${r.error}`))
     }
   })
   proc.stderr.on('data', (d) => (log = (log + d).slice(-2000)))
@@ -85,6 +94,8 @@ function pythonWorker(script, label) {
 
 const edge = (text, voice, speed, mood, pause, out, pitch = 0) =>
   pythonWorker('tts_edge.py', 'Edge speech').say(text, voice, speed, mood, pause, out, pitch)
+const chatterbox = (text, speed, mood, pause, out, pitch = 0) =>
+  pythonWorker('tts_chatterbox.py', 'Chatterbox').say(text, 'chatterbox', speed, mood, pause, out, pitch)
 const kokoro = (text, voice, speed, out) => pythonWorker('tts_kokoro.py', 'Kokoro').say(text, voice, speed, out)
 
 export function createNarrateRoutes(root, sendJson) {
@@ -111,14 +122,25 @@ export function createNarrateRoutes(root, sendJson) {
     await mkdir(cacheDir, { recursive: true })
     // The version is part of the key: a change in how a line is spoken makes a new file,
     // so an old recording can never be played again.
-    const hash = createHash('sha1').update(JSON.stringify(pitch ? ['edge7', lang, voice, speed.toFixed(2), mood, pause, text, pitch] : ['edge7', lang, voice, speed.toFixed(2), mood, pause, text])).digest('hex')
+    const engine = voice === 'chatterbox' ? 'cb2' : 'edge7'
+    const hash = createHash('sha1').update(JSON.stringify(pitch ? [engine, lang, voice, speed.toFixed(2), mood, pause, text, pitch] : [engine, lang, voice, speed.toFixed(2), mood, pause, text])).digest('hex')
     const file = path.join(cacheDir, `${hash}.wav`)
     try {
       await stat(file)
     } catch {
       let tmp = `${file}.${process.pid}.tmp.wav`
+      let standIn = false // Edge said a Chatterbox line: sent once, not kept, so Chatterbox is tried again
       try {
-        await edge(text, voice, speed, mood, pause, tmp, pitch)
+        if (voice === 'chatterbox') {
+          try {
+            await chatterbox(text, speed, mood, pause, tmp, pitch)
+          } catch (error) {
+            // the GPU voice failed (not installed, out of memory): Edge says it instead
+            console.warn(`[narrate] Chatterbox failed, using Edge: ${error.message}`)
+            standIn = true
+            await edge(text, 'en-US-AndrewMultilingualNeural', speed, mood, pause, tmp, pitch)
+          }
+        } else await edge(text, voice, speed, mood, pause, tmp, pitch)
       } catch (error) {
         // English can still be said offline; Tagalog has no offline voice.
         if (lang !== 'en') return sendJson(res, 502, { error: 'tts_failed', message: `${error.message} Check your internet connection.` })
@@ -128,6 +150,13 @@ export function createNarrateRoutes(root, sendJson) {
         } catch (fallback) {
           return sendJson(res, 502, { error: 'tts_failed', message: `${error.message} The offline voice also failed: ${fallback.message}` })
         }
+      }
+      if (standIn) {
+        const wav = await readFile(tmp)
+        await unlink(tmp).catch(() => {})
+        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': wav.length, 'Cache-Control': 'no-store', 'X-Voice': 'edge-stand-in' })
+        res.end(wav)
+        return
       }
       try {
         await rename(tmp, file)
