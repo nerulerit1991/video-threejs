@@ -41,25 +41,25 @@ TIMEOUT = 45  # seconds per phrase
 # A storyteller is not slow: he keeps the story moving and changes his voice
 # with the moment (each line gets its own mood, see toneFor in the app).
 MOODS = {
-    "story": dict(rate=-2, pitch=0, volume=0),  # telling a story: clear, alive, moving on
-    "warm": dict(rate=-4, pitch=2, volume=0),
-    "calm": dict(rate=-10, pitch=-2, volume=-6),
-    "happy": dict(rate=6, pitch=6, volume=2),
-    "excited": dict(rate=14, pitch=10, volume=6),
-    "sad": dict(rate=-14, pitch=-4, volume=-6),
-    "scary": dict(rate=-12, pitch=-6, volume=-4),
-    "mysterious": dict(rate=-8, pitch=-5, volume=-6),  # leaning in, lower, slower
-    "tense": dict(rate=-4, pitch=-3, volume=-2),  # holding the breath
-    "urgent": dict(rate=16, pitch=5, volume=6),  # running, danger: fast and loud
-    "whisper": dict(rate=-8, pitch=-4, volume=-22),
-    "angry": dict(rate=8, pitch=2, volume=8),
+    "story": dict(rate=-12, pitch=-4, volume=0),  # steady storyteller: unhurried, lower
+    "warm": dict(rate=-12, pitch=-2, volume=0),
+    "calm": dict(rate=-12, pitch=-3, volume=-4),
+    "happy": dict(rate=-6, pitch=0, volume=0),
+    "excited": dict(rate=0, pitch=1, volume=2),
+    "sad": dict(rate=-14, pitch=-4, volume=-4),
+    "scary": dict(rate=-11, pitch=-5, volume=-3),
+    "mysterious": dict(rate=-10, pitch=-5, volume=-4),  # leaning in, lower, slower
+    "tense": dict(rate=-8, pitch=-3, volume=-2),  # holding the breath
+    "urgent": dict(rate=0, pitch=-2, volume=2),  # danger: quicker, but still a narrator
+    "whisper": dict(rate=-10, pitch=-4, volume=-20),
+    "angry": dict(rate=0, pitch=-2, volume=4),
 }
 
 # Pauses only where the text asks for one: "…" (a held breath, for drama),
 # "—" (a short break) and a new line. Sentences inside a line are read in one
 # go, so the voice flows and breathes between them by itself.
-PAUSES = {"…": 320, "—": 150}
-BREATH = 380  # a new line in the text
+PAUSES = {"…": 450, "—": 220}
+BREATH = 500  # a new line in the text
 
 # A phrase runs to the next "…", "—" or new line (full stops stay inside it).
 SPLIT = re.compile(r"([^…—\n]+)([…—]*)|(\n)")
@@ -157,8 +157,8 @@ def trim(pcm, lead=0.02, tail=0.06):
     return pcm[a:b]
 
 
-GAP_MAX = 0.26  # seconds: the voice's own breaks between sentences are ~1 s; a storyteller's are not
-GAP_KEEP = 0.19  # what is left of such a break
+GAP_MAX = 0.75  # seconds: the voice's own breaks between sentences are ~1 s; a narrator takes a short breath
+GAP_KEEP = 0.55  # what is left of such a break
 
 
 def tighten(pcm):
@@ -201,13 +201,13 @@ def shape(part, mood, speed, last):
     volume = mood["volume"]
     end = part["end"]
     if end in "!?":
-        pitch += 3 if end == "!" else 2
-        volume += 3
+        pitch += 1
+        volume += 2
     if end in ".…":
-        pitch -= 2
+        pitch -= 1
         rate -= 2
     if last:
-        rate -= 2
+        rate -= 3
     return max(-45, min(60, rate)), max(-40, min(40, pitch)), max(-40, min(40, volume))
 
 
@@ -269,7 +269,7 @@ def main():
                 raise ValueError("no text")
             speak(
                 text,
-                str(req.get("voice", "fil-PH-BlessicaNeural")),
+                str(req.get("voice", "fil-PH-AngeloNeural")),
                 req.get("speed", 1.0),
                 str(req.get("mood", "story")),
                 str(req.get("pause", "normal")),

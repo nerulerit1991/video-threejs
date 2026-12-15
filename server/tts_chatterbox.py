@@ -23,18 +23,18 @@ import soundfile as sf  # noqa: E402
 
 # mood -> (exaggeration, cfg_weight)
 MOODS = {
-    "story": (0.5, 0.5),
-    "warm": (0.45, 0.5),
-    "calm": (0.35, 0.55),
-    "happy": (0.65, 0.45),
-    "excited": (0.85, 0.35),
-    "sad": (0.45, 0.6),
-    "scary": (0.7, 0.4),
-    "mysterious": (0.55, 0.5),
-    "tense": (0.7, 0.4),
-    "urgent": (0.9, 0.3),
-    "whisper": (0.3, 0.6),
-    "angry": (0.95, 0.3),
+    "story": (0.25, 0.75),
+    "warm": (0.25, 0.75),
+    "calm": (0.2, 0.8),
+    "happy": (0.45, 0.55),
+    "excited": (0.6, 0.45),
+    "sad": (0.35, 0.65),
+    "scary": (0.5, 0.5),
+    "mysterious": (0.4, 0.55),
+    "tense": (0.5, 0.5),
+    "urgent": (0.65, 0.4),
+    "whisper": (0.2, 0.7),
+    "angry": (0.7, 0.4),
 }
 
 model = None
@@ -60,6 +60,7 @@ def speak(text, speed, mood, pitch, out):
         raise RuntimeError("the voice produced no audio")
     import librosa
 
+    speed = min(speed, 1.05)  # a faster Chatterbox sounds rushed
     if abs(speed - 1) > 0.01:
         audio = librosa.effects.time_stretch(audio, rate=speed)
     if pitch:

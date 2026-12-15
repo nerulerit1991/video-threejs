@@ -30,6 +30,9 @@ export const VOICES = {
     'en-US-AndrewMultilingualNeural',
     'en-US-EmmaMultilingualNeural',
     'en-US-BrianNeural',
+    'en-US-ChristopherNeural',
+    'en-US-GuyNeural',
+    'en-US-EricNeural',
     'en-GB-RyanNeural',
     'en-GB-SoniaNeural',
   ],
@@ -122,7 +125,7 @@ export function createNarrateRoutes(root, sendJson) {
     await mkdir(cacheDir, { recursive: true })
     // The version is part of the key: a change in how a line is spoken makes a new file,
     // so an old recording can never be played again.
-    const engine = voice === 'chatterbox' ? 'cb2' : 'edge7'
+    const engine = voice === 'chatterbox' ? 'cb4' : 'edge9'
     const hash = createHash('sha1').update(JSON.stringify(pitch ? [engine, lang, voice, speed.toFixed(2), mood, pause, text, pitch] : [engine, lang, voice, speed.toFixed(2), mood, pause, text])).digest('hex')
     const file = path.join(cacheDir, `${hash}.wav`)
     try {

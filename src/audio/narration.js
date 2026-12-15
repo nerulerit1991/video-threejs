@@ -6,28 +6,33 @@ export const LANGS = { tl: 'Tagalog', en: 'English' }
 
 export const VOICES = {
   tl: [
-    ['fil-PH-BlessicaNeural', 'Blessica (babae, Filipino)'],
     ['fil-PH-AngeloNeural', 'Angelo (lalaki, Filipino)'],
+    ['fil-PH-BlessicaNeural', 'Blessica (babae, Filipino)'],
   ],
   en: [
-    ['chatterbox', 'Chatterbox (most human, emotional; runs on this PC, slower)'],
-    ['en-US-AvaMultilingualNeural', 'Ava (US, female, natural)'],
-    ['en-US-AndrewMultilingualNeural', 'Andrew (US, male, natural)'],
-    ['en-US-EmmaMultilingualNeural', 'Emma (US, female, soft)'],
-    ['en-US-BrianNeural', 'Brian (US, male)'],
+    // Microsoft's "News, Novel" voices: read like a narrator, deeper and steadier
+    ['en-US-ChristopherNeural', 'Christopher (US, male, deep narrator)'],
+    ['en-US-GuyNeural', 'Guy (US, male, storyteller)'],
+    ['en-US-EricNeural', 'Eric (US, male, calm narrator)'],
     ['en-GB-RyanNeural', 'Ryan (UK, male)'],
+    // "Conversation" voices: sound like someone chatting, better for characters
+    ['en-US-AndrewMultilingualNeural', 'Andrew (US, male, casual / chatty)'],
+    ['en-US-BrianNeural', 'Brian (US, male, casual)'],
+    ['en-US-AvaMultilingualNeural', 'Ava (US, female, natural)'],
+    ['en-US-EmmaMultilingualNeural', 'Emma (US, female, soft)'],
     ['en-GB-SoniaNeural', 'Sonia (UK, female)'],
+    ['chatterbox', 'Chatterbox (casual, young, emotional; not a narrator; runs on this PC)'],
   ],
 }
 
-// (English starts on Chatterbox: the most human voice)
+// (Both languages start on a steady male narrator voice: Angelo, Christopher.)
 export const defaultVoice = (lang) => VOICES[lang][0][0]
 export const isVoice = (lang, voice) => VOICES[lang].some(([k]) => k === voice)
 
 // How the line is said. Each mood changes the speed, the pitch and the loudness.
 export const MOODS = {
   auto: 'Per line (from the story)',
-  story: 'Storytelling (natural)',
+  story: 'Storytelling (steady narrator)',
   warm: 'Warm and gentle',
   calm: 'Calm and slow',
   happy: 'Happy',
@@ -96,13 +101,15 @@ async function fetchOnce(lang, voice, text, speed, mood, pause, pitch = 0) {
   return p
 }
 
-// A spoken line that fits in `room` seconds: said a little faster if needed (at most 25 %).
+// A spoken line that fits in `room` seconds: said a little faster only if it
+// really does not fit (at most 5 %). A small speed-up makes the voice sound
+// rushed, so the shots should be given enough time instead.
 // The mood sets the emotion and the pause length sets the silences between phrases.
 // pitch: a character's own voice pitch in Hz (0 = as the voice is).
 export async function speakLine(lang, voice, text, room, mood = 'story', pause = 'normal', pitch = 0) {
   let buf = await fetchOnce(lang, voice, text, 1, mood, pause, pitch)
-  if (buf.duration > room && room > 0.5) {
-    const speed = Math.min(1.25, (buf.duration / room) * 1.04)
+  if (buf.duration > room * 1.03 && room > 0.5) {
+    const speed = Math.min(1.05, (buf.duration / room) * 1.01)
     buf = await fetchOnce(lang, voice, text, Math.round(speed * 20) / 20, mood, pause, pitch)
   }
   return buf

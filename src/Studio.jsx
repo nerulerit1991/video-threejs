@@ -25,10 +25,11 @@ const DEFAULT_SHOTS = [
 const DEFAULT_SOUND = {
   lang: 'tl',
   voice: { tl: defaultVoice('tl'), en: defaultVoice('en') },
-  mood: 'auto', // each line its own emotion (see toneFor)
+  mood: 'story', // steady storyteller voice (auto = each line its own emotion)
   pause: 'normal',
   narrator: true,
   subtitles: true,
+  narratorVersion: 2,
   effects: true,
 }
 
@@ -118,6 +119,9 @@ const SURFACES = {
   neighbourhood: 'concrete',
   'sun city strip': 'concrete',
 }
+// Before version 2 the English narrator was a "Conversation" voice (Andrew,
+// Brian) or Chatterbox: casual and quick, not a storyteller.
+const CHATTY = ['en-US-AndrewMultilingualNeural', 'en-US-BrianNeural', 'chatterbox']
 const surfaceOf = (backdrop) => SURFACES[backdrop] || 'wood'
 
 // What the overlay needs from the look: language, subtitles on/off, his name.
@@ -130,11 +134,13 @@ const overlayOptions = (look) => ({
 function validSound(sound) {
   const voice = { ...sound.voice }
   for (const lang of Object.keys(VOICES)) if (!isVoice(lang, voice[lang])) voice[lang] = defaultVoice(lang)
+  if ((sound.narratorVersion || 1) < 2 && CHATTY.includes(voice.en)) voice.en = defaultVoice('en')
   return {
     ...sound,
     voice,
-    // "story" was the old one-for-all default: lines now get their own emotion
-    mood: sound.mood in MOODS && sound.mood !== 'story' ? sound.mood : DEFAULT_SOUND.mood,
+    narratorVersion: 2,
+    // old saves used "auto" or "story": start them on the steady narrator voice
+    mood: sound.mood in MOODS && sound.mood !== 'auto' && sound.mood !== 'story' ? sound.mood : DEFAULT_SOUND.mood,
     pause: sound.pause in PAUSES ? sound.pause : DEFAULT_SOUND.pause,
   }
 }
@@ -182,6 +188,8 @@ export default function Studio() {
   // clock show it, so they alone redraw while a video plays (not the whole studio)
   const [playTime] = useState(timeStore)
   const setTime = playTime.set
+  // the shot card selected in the panel (follows the video timeline)
+  const [selected, setSelected] = useState(0)
   // index of the still shot whose camera and character start are being placed
   const [placingIdx, setPlacingIdx] = useState(null)
   const placingRef = useRef(null)
@@ -195,6 +203,7 @@ export default function Studio() {
   const [render, setRender] = useState({ state: 'idle', progress: 0, url: '', error: '' })
   const renderingRef = useRef(false)
   const total = totalSeconds(shots)
+  const sel = shots.length ? Math.min(selected, shots.length - 1) : 0
   const playerRef = useRef(null)
   const barShownRef = useRef(true) // subtitles move up while the player bar is on screen
   const [picBox, setPicBox] = useState(null) // where the picture sits in the stage
@@ -324,7 +333,7 @@ export default function Studio() {
           try {
             // the emotion of this line (the narrator's "sabi niya" stays plain storytelling)
             const tone = toneFor(s, talk, snapSound.mood)
-            const tagBuf = tag ? await speakLine(lang, voice, tag, room / 3, 'story', snapSound.pause) : null
+            const tagBuf = tag ? await speakLine(lang, voice, tag, room, 'story', snapSound.pause) : null
             const who = talk ? memberOf(snapCast, s) : null
             const lineRoom = Math.max(0.5, room - (tagBuf ? tagBuf.duration + GAP : 0))
             const buffer = who
@@ -494,6 +503,10 @@ export default function Studio() {
       if (now - lastUi > 100) {
         lastUi = now
         setTime(timeRef.current)
+        // the shot selected in the panel follows the timeline
+        const list = shotsRef.current
+        const cur = list.length ? shotAt(list, timeRef.current) : 0
+        setSelected((prev) => (prev === cur ? prev : cur))
       }
     }
     raf = requestAnimationFrame(loop)
@@ -781,7 +794,14 @@ export default function Studio() {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  const jumpToShot = (i) => seek(totalSeconds(shots.slice(0, i)) + 0.01)
+  // Click a shot card: pause and move the timeline to where that shot starts.
+  const selectShot = (i) => {
+    if (!shots[i]) return
+    if (placingRef.current != null && placingRef.current !== i) finishPlacing()
+    setSelected(i)
+    setPlaying(false)
+    seek(totalSeconds(shots.slice(0, i)) + 0.001)
+  }
 
   // Still camera: pause on the shot's first frame, drag the view and the character.
   function startPlacing(i) {
@@ -1132,23 +1152,61 @@ export default function Studio() {
 
         <section className="shots">
           <h2>Shots</h2>
-          {shots.map((s, i) => (
-            <Group key={i}>
-            {!s.card && s.scene && s.scene !== storyOf(shots, i - 1).scene && (
+          <div className="shot-strip">
+            {shots.map((s, i) => (
+              <div
+                key={i}
+                className={'shot-card' + (i === sel ? ' on' : '') + (s.card ? ' text-card' : '')}
+                onClick={() => selectShot(i)}
+                title="Jump to this shot"
+              >
+                <div className="shot-card-head">
+                  <button className="link" onClick={(e) => { e.stopPropagation(); selectShot(i) }} title="Jump here">
+                    {i + 1}
+                  </button>
+                  <span className="shot-card-sec">{s.seconds}s</span>
+                  <span className="spacer" />
+                  <button className="icon" onClick={(e) => { e.stopPropagation(); moveShot(i, -1) }} title="Move up">↑</button>
+                  <button className="icon" onClick={(e) => { e.stopPropagation(); moveShot(i, 1) }} title="Move down">↓</button>
+                  <button className="icon" onClick={(e) => { e.stopPropagation(); removeShot(i) }} title="Delete">×</button>
+                </div>
+                <div className="shot-card-body">
+                  {s.card ? (
+                    <b>Text card</b>
+                  ) : (
+                    <>
+                      <b>{s.action}</b>
+                      <span>{s.camera} · {s.expression}</span>
+                    </>
+                  )}
+                  {s.part && <span className={'story-part part-' + s.part}>{s.part}</span>}
+                  {s.beat && <span className="shot-card-beat">{s.beat}</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+          {shots.length > 0 && (() => {
+            const i = sel
+            const s = shots[i]
+            if (!s) return null
+            return (
+          <details className="shot-settings" open>
+            <summary>Settings · Shot {i + 1}</summary>
+            {!s.card && s.scene && (
               <div className="story-scene">
                 Scene: {s.scene}
                 {s.plan && <small className="story-plan">{s.plan}</small>}
               </div>
             )}
-            {!s.card && s.beat && (s.beat !== storyOf(shots, i - 1).beat || s.scene !== storyOf(shots, i - 1).scene) && (
+            {!s.card && s.beat && (
               <div className="story-beat">
-                Beat {beatNumber(shots, i)}: {s.beat}
+                Beat {s.beat}
                 {s.part && <span className={'story-part part-' + s.part}>{s.part}</span>}
               </div>
             )}
             <div className="shot">
               <div className="shot-head">
-                <button className="link" onClick={() => jumpToShot(i)} title="Jump here">
+                <button className="link" onClick={() => selectShot(i)} title="Jump here">
                   {i + 1}
                 </button>
                 <label>
@@ -1250,8 +1308,6 @@ export default function Studio() {
                   <input value={s.beat || ''} placeholder="e.g. He notices a silhouette" onChange={(e) => updateShot(i, { beat: e.target.value || undefined })} />
                 </label>
                 <Select label="Part" value={s.part || 'setup'} options={PARTS} title={PART_HELP} onChange={(v) => updateShot(i, { part: v })} />
-                <Select label="Action" value={s.action} options={ACTIONS} onChange={(v) => updateShot(i, { action: v })} />
-                <Select label="Face" value={s.expression} options={Object.keys(EXPRESSIONS)} onChange={(v) => updateShot(i, { expression: v })} />
                 <label className="select" title="Sound effects for this shot, comma-separated (e.g. long wind, door creak). Lasting sounds like wind or rain play under the shot; others play once. The files come from sound/sfx (see Narrator & sound).">
                   <span>Sound effects</span>
                   <input
@@ -1265,25 +1321,6 @@ export default function Studio() {
                     onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
                   />
                 </label>
-                <Select label="Eyes" value={s.eyes || 'normal'} options={EYES} title="Slowly open (waking up, coming to) or close (falling asleep, fainting) over the shot" onChange={(v) => updateShot(i, v === 'normal' ? { eyes: undefined } : { eyes: v })} />
-                <Select label="Facing" value={s.facing} options={Object.keys(FACINGS)} onChange={(v) => updateShot(i, { facing: v })} />
-                <Select label="Camera" value={s.camera} options={CAMERAS} title={CAMERA_HELP} onChange={(v) => updateShot(i, { camera: v })} />
-                <Select
-                  label="Camera effect"
-                  value={s.camera === 'pov' ? 'none' : s.move || 'none'}
-                  options={CAMERA_MOVES}
-                  disabled={s.camera === 'pov'}
-                  title={s.camera === 'pov' ? 'POV moves with the eyes: no camera effects' : undefined}
-                  onChange={(v) => updateShot(i, { move: v })}
-                />
-                <Select
-                  label="Camera side"
-                  value={s.camera === 'pov' || s.camera === 'still' ? 'usual' : orbitName(s.orbit)}
-                  options={Object.keys(ORBIT_NAMES)}
-                  disabled={s.camera === 'pov' || s.camera === 'still'}
-                  title="Swing the camera round him, e.g. to film down the street instead of at a wall"
-                  onChange={(v) => updateShot(i, { orbit: ORBIT_NAMES[v] })}
-                />
                 {BIG_MAPS.has(look.backdrop) && (
                   <label className="select" title="Where on the map this happens. Shots with the same name are in the same place; a new name cuts to another part of the town.">
                     <span>Place</span>
@@ -1293,30 +1330,61 @@ export default function Studio() {
                 <Select label="Light" value={s.light || 'normal'} options={Object.keys(LIGHTS)} onChange={(v) => updateShot(i, { light: v })} />
                 <Select label="Grade" value={s.grade || DEFAULT_GRADE} options={GRADES} onChange={(v) => updateShot(i, { grade: v })} />
               </div>
-              {s.camera === 'still' && (
-                <div className={'still-place' + (placingIdx === i ? ' on' : '')}>
-                  {placingIdx === i ? (
-                    <>
-                      <p>
-                        Pick <b>Character</b> or <b>View</b> on the bar over the picture, then drag or use the arrow keys
-                        (Shift for bigger steps).
-                      </p>
-                      <div className="still-buttons">
-                        <button onClick={() => finishPlacing({ play: true })}>✓ Done &amp; play</button>
-                        <button className="ghost" onClick={() => resetStart(i)}>Reset start</button>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="still-buttons">
-                      <button onClick={() => startPlacing(i)} disabled={rendering}>📍 Place camera & character</button>
-                      {(s.view || s.start) && (
-                        <button className="ghost" onClick={() => updateShot(i, { view: undefined, start: undefined })}>Reset</button>
+              <details className="shot-group" open>
+                <summary>Character</summary>
+                <div className="shot-grid">
+                    <Select label="Action" value={s.action} options={ACTIONS} onChange={(v) => updateShot(i, { action: v })} />
+                    <Select label="Character facing" value={s.facing} options={Object.keys(FACINGS)} onChange={(v) => updateShot(i, { facing: v })} />
+                    <Select label="Eyes" value={s.eyes || 'normal'} options={EYES} title="Slowly open (waking up, coming to) or close (falling asleep, fainting) over the shot" onChange={(v) => updateShot(i, v === 'normal' ? { eyes: undefined } : { eyes: v })} />
+                    <Select label="Expression" value={s.expression} options={Object.keys(EXPRESSIONS)} onChange={(v) => updateShot(i, { expression: v })} />
+                </div>
+              </details>
+              <details className="shot-group" open>
+                <summary>Camera</summary>
+                <div className="shot-grid">
+                    <Select label="Camera shot" value={s.camera} options={CAMERAS} title={CAMERA_HELP} onChange={(v) => updateShot(i, { camera: v })} />
+                    <Select
+                      label="Camera position"
+                      value={s.camera === 'pov' || s.camera === 'still' ? 'usual' : orbitName(s.orbit)}
+                      options={Object.keys(ORBIT_NAMES)}
+                      disabled={s.camera === 'pov' || s.camera === 'still'}
+                      title="Swing the camera round him, e.g. to film down the street instead of at a wall"
+                      onChange={(v) => updateShot(i, { orbit: ORBIT_NAMES[v] })}
+                    />
+                    <Select
+                      label="Camera effect"
+                      value={s.camera === 'pov' ? 'none' : s.move || 'none'}
+                      options={CAMERA_MOVES}
+                      disabled={s.camera === 'pov'}
+                      title={s.camera === 'pov' ? 'POV moves with the eyes: no camera effects' : undefined}
+                      onChange={(v) => updateShot(i, { move: v })}
+                    />
+                </div>
+                  {s.camera === 'still' && (
+                    <div className={'still-place' + (placingIdx === i ? ' on' : '')}>
+                      {placingIdx === i ? (
+                        <>
+                          <p>
+                            Pick <b>Character</b> or <b>View</b> on the bar over the picture, then drag or use the arrow keys
+                            (Shift for bigger steps).
+                          </p>
+                          <div className="still-buttons">
+                            <button onClick={() => finishPlacing({ play: true })}>✓ Done &amp; play</button>
+                            <button className="ghost" onClick={() => resetStart(i)}>Reset start</button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="still-buttons">
+                          <button onClick={() => startPlacing(i)} disabled={rendering}>📍 Place camera & character</button>
+                          {(s.view || s.start) && (
+                            <button className="ghost" onClick={() => updateShot(i, { view: undefined, start: undefined })}>Reset</button>
+                          )}
+                          <span className="still-note">{s.view ? 'Placed' : 'Not placed yet: framed where it starts'}</span>
+                        </div>
                       )}
-                      <span className="still-note">{s.view ? 'Placed' : 'Not placed yet: framed where it starts'}</span>
                     </div>
                   )}
-                </div>
-              )}
+              </details>
               <label className="line">
                 <span>
                   {s.talk ? `${nameOf(memberOf(look.cast, s))}'s line` : 'Narrator'} ({LANGS[sound.lang]}) ·{' '}
@@ -1343,8 +1411,9 @@ export default function Studio() {
               </>
               )}
             </div>
-            </Group>
-          ))}
+          </details>
+            )
+          })()}
           {planNote && (
             <div className="plan-note">
               {planNote.changes.length ? (
