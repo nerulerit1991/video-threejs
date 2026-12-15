@@ -5,11 +5,11 @@ import { planShots } from './planShots.js'
 import { HAT_STYLES, HAT_LABELS, TOP_STYLES, TOP_LABELS, HAIR_CUT_LABELS, HAIR_COLORS, hairCutsFor, lookFor } from './chibi/presets.js'
 import { ACTIONS, EYES, CAMERAS, CAMERA_MOVES, FACINGS, LIGHTS, GRADES, DEFAULT_GRADE, totalSeconds, whoOf } from './chibi/animate.js'
 import { EXPRESSIONS } from './chibi/face.js'
-import { buildSoundtrack, encodeWav, LivePlayer, shotStarts, musicTracks, loadMusic, loadSteps } from './audio/soundtrack.js'
+import { buildSoundtrack, encodeWav, LivePlayer, shotStarts, musicTracks, loadMusic, loadSteps, WATER_FILE, buildAmbience, ExploreSound } from './audio/soundtrack.js'
 import { effectsOf, matchEffect, matchAll, sfxFiles, loadEffect, searchLinks, slugOf, isAmbience } from './audio/sfx.js'
 import { SFX_GROUPS, SFX_LIBRARY, isLasting } from './audio/sfxLibrary.js'
 import { liveQuiet } from './deadAir.js'
-import { LANGS, VOICES, MOODS, PAUSES, TONES, SAMPLE_SCRIPT, LINE_DELAY, speakLine, narrationStatus, defaultVoice, isVoice, toneFor } from './audio/narration.js'
+import { LANGS, VOICES, MOODS, PAUSES, TONES, SAMPLE_SCRIPT, LINE_DELAY, speakLine, narrationStatus, defaultVoice, isVoice, toneFor, directionFor } from './audio/narration.js'
 import Notes from './Notes.jsx'
 import { drawOverlay, spokenLine, spokenParts, captionsFor, DEFAULT_NAME } from './overlay.js'
 import './studio.css'
@@ -111,6 +111,8 @@ function shotAt(shots, t) {
 // What each backdrop's floor sounds like under his feet (recordings in sound/).
 // The plain colour backdrops are a studio floor: wood.
 const SURFACES = {
+  'filipino day': 'grass',
+  'filipino golden hour': 'grass',
   'filipino night': 'grass',
   'school classroom': 'wood',
   'school corridor': 'concrete',
@@ -121,8 +123,10 @@ const SURFACES = {
 }
 // Before version 2 the English narrator was a "Conversation" voice (Andrew,
 // Brian) or Chatterbox: casual and quick, not a storyteller.
-const CHATTY = ['en-US-AndrewMultilingualNeural', 'en-US-BrianNeural', 'chatterbox']
+const CHATTY = ['en-US-AndrewMultilingualNeural', 'en-US-BrianNeural']
 const surfaceOf = (backdrop) => SURFACES[backdrop] || 'wood'
+// the barrio backdrops (one place, three times of day)
+const BARRIO_TIME = { 'filipino day': 'day', 'filipino golden hour': 'golden', 'filipino night': 'night' }
 
 // What the overlay needs from the look: language, subtitles on/off, his name.
 const overlayOptions = (look) => ({
@@ -198,6 +202,12 @@ export default function Studio() {
   const [look, setLook] = useState(loadLook)
   const lookRef = useRef(look)
   const [freeCam, setFreeCam] = useState(false)
+  // explore: drive the character round the backdrop yourself (preview only)
+  const [exploring, setExploring] = useState(false)
+  const exploreRef = useRef(false)
+  const keysRef = useRef({})
+  const exploreElRef = useRef(null)
+  const exploreSoundRef = useRef(null)
   const [size, setSize] = useState('720p')
   const [fps, setFps] = useState(30)
   const [render, setRender] = useState({ state: 'idle', progress: 0, url: '', error: '' })
@@ -285,6 +295,69 @@ export default function Studio() {
   useEffect(() => {
     stageRef.current?.setFreeCamera(freeCam)
   }, [freeCam])
+  // explore's sound: the place's ambience and the river looping live, his footsteps
+  const exploreFx = (look.sound || DEFAULT_SOUND).effects
+  useEffect(() => {
+    if (!exploring || !exploreFx) return
+    const player = playerRef.current
+    player.ensure() // right after the click, so the browser lets it play
+    const live = (exploreSoundRef.current ??= new ExploreSound(player))
+    let cancelled = false
+    const night = look.backdrop === 'filipino night'
+    const barrio = BARRIO_TIME[look.backdrop]
+    ;(async () => {
+      const water = barrio ? await loadEffect(WATER_FILE).then((w) => w.buffer).catch(() => null) : null
+      const steps = await loadSteps(surfaceOf(look.backdrop)).catch(() => null)
+      const { bed, water: river } = await buildAmbience({ night, daytime: Boolean(barrio) && !night, water })
+      if (!cancelled) live.start({ bed, water: river, steps })
+    })()
+    return () => {
+      cancelled = true
+      live.stop()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exploring, look.backdrop, exploreFx])
+  useEffect(() => {
+    exploreRef.current = exploring
+    stageRef.current?.setExplore(exploring)
+    keysRef.current = {}
+    if (!exploring) return
+    setPlaying(false)
+    setFreeCam(false)
+    // arrows / WASD move, Shift runs, Q / E turn the camera, Esc leaves
+    const MAP = { arrowup: 'up', w: 'up', arrowdown: 'down', s: 'down', arrowleft: 'left', a: 'left', arrowright: 'right', d: 'right', q: 'turnL', e: 'turnR', '=': 'zoomIn', '+': 'zoomIn', '-': 'zoomOut', _: 'zoomOut', r: 'tiltUp', f: 'tiltDown' }
+    const onKey = (down) => (e) => {
+      if (e.target.closest?.('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return
+      const k = e.key.toLowerCase()
+      if (down && k === 'escape') return setExploring(false)
+      if (down) playerRef.current?.ensure() // wake the sound if the browser held it
+      keysRef.current.run = e.shiftKey
+      const name = MAP[k]
+      if (!name) return
+      keysRef.current[name] = down
+      e.preventDefault()
+    }
+    const kd = onKey(true)
+    const ku = onKey(false)
+    const blur = () => (keysRef.current = {}) // let go of everything if the window loses focus
+    window.addEventListener('keydown', kd)
+    window.addEventListener('keyup', ku)
+    window.addEventListener('blur', blur)
+    // mouse wheel zooms (a native listener: React's wheel handler can't stop the page scrolling)
+    const el = exploreElRef.current
+    const wheel = (e) => {
+      e.preventDefault()
+      stageRef.current?.zoomExplore(Math.exp(e.deltaY * 0.0012))
+    }
+    el?.addEventListener('wheel', wheel, { passive: false })
+    return () => {
+      el?.removeEventListener('wheel', wheel)
+      window.removeEventListener('keydown', kd)
+      window.removeEventListener('keyup', ku)
+      window.removeEventListener('blur', blur)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exploring])
 
   const [tracks, setTracks] = useState([])
   useEffect(() => {
@@ -302,7 +375,18 @@ export default function Studio() {
 
   // Narrator lines + sound effects, mixed into one soundtrack (rebuilt when the shots or settings change).
   const sound = look.sound || DEFAULT_SOUND
-  const keyOf = (list) => JSON.stringify([list, sound, look.backdrop, look.cast.map((m) => [m.id, m.name, m.gender, m.voice, m.pitch]), sfxLib.files.map((f) => f.file)])
+  // Only what the sound depends on: changing the picture alone (light, grade,
+  // eyes, the others' faces, a camera move, card text, the framing) keeps the
+  // mix. The camera still counts when it moves people: a still shot stops the
+  // walk, pov and close place the cast (and so where footsteps stop at walls).
+  const PICTURE_ONLY = ['light', 'grade', 'eyes', 'otherFace', 'move', 'text']
+  const forSound = (s) => {
+    const o = { ...s }
+    for (const k of PICTURE_ONLY) delete o[k]
+    if (!['still', 'pov', 'close'].includes(o.camera)) o.camera = 'framed'
+    return o
+  }
+  const keyOf = (list) => JSON.stringify([list.map(forSound), sound, look.backdrop, look.cast.map((m) => [m.id, m.name, m.gender, m.voice, m.pitch]), sfxLib.files.map((f) => f.file)])
   const soundKey = keyOf(shots)
   // list: the shots to make it for (the render passes the shots it just planned)
   function getSoundtrack(list = shots) {
@@ -313,6 +397,7 @@ export default function Studio() {
     const snapCast = look.cast
     const snapWho = { cast: castInfo(snapCast) }
     const night = look.backdrop === 'filipino night'
+    const barrio = BARRIO_TIME[look.backdrop] // the barrio at any time of day: the river is heard
     const surface = surfaceOf(look.backdrop)
     const snapLib = sfxLib.files
     const promise = (async () => {
@@ -338,7 +423,7 @@ export default function Studio() {
             const lineRoom = Math.max(0.5, room - (tagBuf ? tagBuf.duration + GAP : 0))
             const buffer = who
               ? await speakLine(lang, who.voice[lang], line, lineRoom, tone, snapSound.pause, who.pitch)
-              : await speakLine(lang, voice, line, lineRoom, tone, snapSound.pause)
+              : await speakLine(lang, voice, line, lineRoom, tone, snapSound.pause, 0, directionFor(s, lang, voice, line))
             const t = starts[i] + LINE_DELAY
             const said = { t, buffer, text: line }
             lines.push(said)
@@ -388,8 +473,16 @@ export default function Studio() {
           if (loaded.length) sfx.set(fx.name, loaded)
         }
       }
+      // the river and waterfall behind the barrio (a recording in sound/sfx/)
+      let water = null
+      if (snapSound.effects && barrio) {
+        water = await loadEffect(WATER_FILE).then((w) => w.buffer).catch(() => {
+          problems.push(`The river sound (sound/sfx/${WATER_FILE}) could not be loaded; the night plays without it.`)
+          return null
+        })
+      }
       soundProgress(0.9)
-      const buffer = await buildSoundtrack(snapShots, lines, { night, effects: snapSound.effects, music, steps, scriptFx: sfx })
+      const buffer = await buildSoundtrack(snapShots, lines, { night, effects: snapSound.effects, music, steps, scriptFx: sfx, water, daytime: Boolean(barrio) && !night })
       // subtitles follow the voice: when each piece of each line is actually said
       const captions = snapSound.narrator
         ? lines
@@ -486,13 +579,21 @@ export default function Studio() {
       const dt = Math.min(0.1, (now - last) / 1000)
       last = now
       if (renderingRef.current) return
+      if (exploreRef.current) {
+        const st = stage.exploreFrame(dt, keysRef.current)
+        if (st) exploreSoundRef.current?.update(dt, st)
+        stage.render()
+        overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height)
+        playerRef.current.sync(timeRef.current, false)
+        return
+      }
       const length = totalSeconds(shotsRef.current)
       const hold = coverRef.current
       if (playingRef.current && !hold && length > 0) timeRef.current = (timeRef.current + dt) % length
       if (!length) timeRef.current = 0
       // while placing, show that shot as it starts (as a cut, so nothing blends in)
       const pi = placingRef.current
-      const list = !shotsRef.current.length ? EMPTY_VIEW : pi == null ? shotsRef.current : shotsRef.current.map((s, k) => (k === pi ? { ...s, cut: true } : s))
+      const list = !shotsRef.current.length ? EMPTY_VIEW : pi == null ? shotsRef.current : shotsRef.current.map((s, k) => (k === pi ? { ...s, blend: false } : s))
       stage.setTime(list, timeRef.current)
       stage.render()
       // text cards and subtitles, drawn over the picture
@@ -578,6 +679,34 @@ export default function Studio() {
   // the shot planner's last report: { changes: [text], undo: shots before | null }
   const [planNote, setPlanNote] = useState(null)
   const [checking, setChecking] = useState(false)
+  const [directing, setDirecting] = useState(false)
+  const [directNote, setDirectNote] = useState(null)
+
+  // The narration director: Claude directs every English narrator line for
+  // Chatterbox (emotion, speed, pauses per segment). A line it rewords for the
+  // ear is changed in the shot too, so the subtitles say what is heard.
+  const directNarration = async () => {
+    const lines = shots
+      .map((s, i) => ({ s, i }))
+      .filter(({ s }) => !s.card && !s.talk && s.narration?.en?.trim())
+      .map(({ s, i }) => ({ shot: i + 1, line: s.narration.en.trim(), part: s.part || '', scene: s.scene || '', beat: s.beat || '', tone: toneFor(s, false, 'auto') }))
+    if (!lines.length) return setDirectNote('There are no English narrator lines to direct.')
+    setDirecting(true)
+    setDirectNote(null)
+    try {
+      const res = await fetch('/api/narrate/direct', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lines }) })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || `The director failed (${res.status}).`)
+      const byShot = new Map(data.lines.map((l) => [l.shot - 1, l]))
+      const reworded = data.lines.filter((l) => l.text !== lines.find((x) => x.shot === l.shot)?.line).length
+      setShots((list) => list.map((s, k) => (byShot.has(k) ? { ...s, narration: { ...s.narration, en: byShot.get(k).text }, direction: { text: byShot.get(k).text, segments: byShot.get(k).segments } } : s)))
+      setDirectNote(`Directed ${data.lines.length} of ${lines.length} lines${reworded ? ` (${reworded} reworded for the ear)` : ''}. Chatterbox now reads them with their own emotion, speed and pauses.`)
+    } catch (error) {
+      setDirectNote(error.message)
+    } finally {
+      setDirecting(false)
+    }
+  }
 
   // Each spoken shot as long as its line really is, plus a short beat. The
   // writer can only guess how long a line takes; the voices speak faster than
@@ -601,7 +730,7 @@ export default function Studio() {
         try {
           const tone = toneFor(s, talk, snd.mood)
           const m = talk ? memberOf(castList, s) : null
-          const buf = m ? await speakLine(lang, m.voice[lang], line, 30, tone, snd.pause, m.pitch) : await speakLine(lang, snd.voice[lang], line, 30, tone, snd.pause)
+          const buf = m ? await speakLine(lang, m.voice[lang], line, 30, tone, snd.pause, m.pitch) : await speakLine(lang, snd.voice[lang], line, 30, tone, snd.pause, 0, directionFor(s, lang, snd.voice[lang], line))
           const tagBuf = tag ? await speakLine(lang, snd.voice[lang], tag, 30, 'story', snd.pause) : null
           const said = LINE_DELAY + buf.duration + (tagBuf ? 0.12 + tagBuf.duration : 0)
           // a beat after the line: longer on the cliffhanger, and while walking (the picture moves on its own)
@@ -776,6 +905,7 @@ export default function Studio() {
     const onKey = (e) => {
       if (e.target.closest?.('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return
       if (placingRef.current != null) return // arrows move things while placing
+      if (exploreRef.current) return // the keys drive the character
       const len = totalSeconds(shotsRef.current)
       const jump = (d) => seek(Math.min(Math.max(0, timeRef.current + d), Math.max(0, len - 0.01)))
       const k = e.key.toLowerCase()
@@ -979,7 +1109,30 @@ export default function Studio() {
   return (
     <div className="studio">
       <main className={'stage' + (barShown ? '' : ' bar-hidden')} ref={mountRef} onMouseMove={wakeBar}>
-        {picBox && !rendering && placingIdx == null && (
+        {picBox && !rendering && exploring && (
+          <div
+            className="explore"
+            ref={exploreElRef}
+            style={{ left: picBox.left, top: picBox.top, width: picBox.width, height: picBox.height }}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId)
+              e.currentTarget.dataset.x = e.clientX
+              e.currentTarget.dataset.y = e.clientY
+            }}
+            onPointerMove={(e) => {
+              if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+              stageRef.current?.dragExplore(e.clientX - Number(e.currentTarget.dataset.x), e.clientY - Number(e.currentTarget.dataset.y))
+              e.currentTarget.dataset.x = e.clientX
+              e.currentTarget.dataset.y = e.clientY
+            }}
+          >
+            <div className="explore-hint">
+              <b>Exploring</b> <span>WASD / arrows walk · Shift run · drag, Q E, R F rotate · wheel, + − zoom</span>
+              <button onClick={() => setExploring(false)}>Done (Esc)</button>
+            </div>
+          </div>
+        )}
+        {picBox && !rendering && placingIdx == null && !exploring && (
           <div className="player" style={{ left: picBox.left, top: picBox.top, width: picBox.width, height: picBox.height }}>
             <div className="player-hit" onClick={togglePlay} onDoubleClick={toggleFullscreen} />
             <div className={'player-bar' + (barShown ? ' on' : '')}>
@@ -1031,6 +1184,9 @@ export default function Studio() {
                   )}
                 </PlayTime>
                 <span className="spacer" />
+                <button className="player-btn explore-btn" onClick={() => setExploring(true)} title="Explore: walk the character round the place yourself">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" fill="none" /><path d="M15.5 8.5l-2 5-5 2 2-5z" fill="currentColor" /></svg>
+                </button>
                 <button className="player-btn" onClick={toggleFullscreen} title="Fullscreen (F)">
                   <svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 </button>
@@ -1235,9 +1391,9 @@ export default function Studio() {
                   </label>
                 )}
                 {i > 0 && (
-                  <label className="check" title="Start this shot at once, with no transition from the last one">
-                    <input type="checkbox" checked={!!s.cut} onChange={(e) => updateShot(i, { cut: e.target.checked })} />
-                    cut
+                  <label className="check" title="Glide the camera in from the last shot instead of cutting (shots cut by default)">
+                    <input type="checkbox" checked={!!s.blend} onChange={(e) => updateShot(i, { blend: e.target.checked || undefined })} />
+                    blend
                   </label>
                 )}
                 <span className="spacer" />
@@ -1471,6 +1627,17 @@ export default function Studio() {
               </select>
             </label>
           </div>
+          {sound.lang === 'en' && sound.voice.en === 'chatterbox' && (
+            <div className="direct-row">
+              <button onClick={directNarration} disabled={directing || rendering} title="Claude directs every narrator line like a voice director: emotion, speed and pauses for each part of the line">
+                {directing ? 'Directing…' : '🎬 Direct narration'}
+              </button>
+              <small>
+                {directNote ||
+                  `${shots.filter((s) => directionFor(s, 'en', 'chatterbox', s.narration?.en?.trim())).length} of ${shots.filter((s) => !s.card && !s.talk && s.narration?.en?.trim()).length} narrator lines directed`}
+              </small>
+            </div>
+          )}
           <div className="shot-grid">
             <label className="select">
               <span>Emotion</span>
@@ -1509,7 +1676,7 @@ export default function Studio() {
           </label>
           <label className="check">
             <input type="checkbox" checked={sound.effects} onChange={(e) => setSound({ effects: e.target.checked })} />
-            Sound effects (footsteps on {surfaceOf(look.backdrop)}{look.backdrop === 'filipino night' ? ', night insects, frogs, owl, tuko, breeze' : ''}, and the script's effects below)
+            Sound effects (footsteps on {surfaceOf(look.backdrop)}{look.backdrop === 'filipino night' ? ', night insects, frogs, owl, tuko, breeze, river and waterfall' : BARRIO_TIME[look.backdrop] ? ', cicadas, breeze, river and waterfall' : ''}, and the script's effects below)
           </label>
           <ScriptEffects shots={shots} lib={sfxLib} onCheck={checkSfx} />
           <SfxLibrary lib={sfxLib} onCheck={checkSfx} />
@@ -1664,6 +1831,10 @@ export default function Studio() {
             <input type="checkbox" checked={freeCam} onChange={(e) => setFreeCam(e.target.checked)} />
             Free camera (drag to orbit; preview only, renders use the shot cameras)
           </label>
+          <label className="check">
+            <input type="checkbox" checked={exploring} onChange={(e) => setExploring(e.target.checked)} />
+            Explore (walk the character round the place with the arrow keys / WASD; preview only)
+          </label>
         </section>
 
         <section>
@@ -1728,7 +1899,7 @@ const CAMERA_HELP = [
   'wide: the place. Opening a scene or a new place, walking alone, an isolated spot, several characters.',
   'low: looking up. A villain, monster or mysterious figure, a threat coming closer, standing triumphant.',
   'high: looking down. Hurt or lying down, chased, trapped, helpless.',
-  'birds eye: straight down. Lost, a big place from above, the distance to the danger.',
+  'birds eye: from high above, slightly tilted. Lost, a big place from above, the distance to the danger.',
   'pov: through his eyes. Discovering something, looking into the dark, searching, running away.',
 ].join('\n')
 

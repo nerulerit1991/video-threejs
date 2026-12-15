@@ -8,8 +8,9 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { BokehDOFPass } from './bokeh.js'
 import { GradePass } from './grade.js'
 import { createCharacter, setOutline } from './character.js'
-import { applyPose, evaluate, setObstacles, STRIDE, inShot, shotsFor, whoOf, turnOf } from './animate.js'
-import { createFilipinoNight, nightSkyTexture } from './scenery.js'
+import { riverZ, riverHalf, RIVER } from './forest.js'
+import { applyPose, evaluate, setObstacles, STRIDE, inShot, shotsFor, whoOf, turnOf, poseFor, faceFor, stepAround, locate, SPEED, GRADES, DEFAULT_GRADE } from './animate.js'
+import { createFilipinoNight, nightSkyTexture, goldenSkyTexture } from './scenery.js'
 import { createSchool, daySkyTexture, SCHOOL_LIGHT } from './school.js'
 import { STREET_LIGHT } from './street.js'
 import { createSunCity, createNeighbourhood, createStreetCity, SUN_CITY_LIGHT, NEIGHBOURHOOD_LIGHT } from './modelCity.js'
@@ -19,8 +20,21 @@ const NIGHT_LIGHT = {
   hemi: ['#5b74b8', '#1f2e24', 1.1], key: ['#c8d6ff', 1.9], fill: ['#ffb070', 0.55], rim: ['#dfe8ff', 2.4, [4, 7, -8]],
   env: 0.25, fog: ['#1b2a4c', 14, 58],
 }
+// The barrio by day: high sun, blue sky, soft blue fill from the sky.
+const DAY_LIGHT = {
+  hemi: ['#d4e8ff', '#5f7a3c', 1.15], key: ['#fff2dc', 2.7], fill: ['#bcd6ff', 0.5], rim: ['#fff4e0', 1.4, [-3, 6, -8]],
+  env: 0.6, fog: ['#c4d8ea', 40, 125], keyPos: [3.5, 8, 5.5],
+}
+// Golden hour: a low warm sun from the right, long shadows, a cool violet sky fill.
+const GOLDEN_LIGHT = {
+  hemi: ['#ffcf9e', '#4a3a28', 0.9], key: ['#ffb366', 3.1], fill: ['#8a9ed8', 0.5], rim: ['#ffc27a', 2.6, [-6, 3, -8]],
+  env: 0.4, fog: ['#e6a67e', 30, 110], keyPos: [7.5, 3.4, 2.5],
+}
+// The three barrio backdrops share one built scene (shared), set to their time of day.
 const SCENES = {
-  'filipino night': { create: createFilipinoNight, sky: nightSkyTexture, light: NIGHT_LIGHT },
+  'filipino day': { create: createFilipinoNight, shared: 'filipino', time: 'day', sky: daySkyTexture, light: DAY_LIGHT },
+  'filipino golden hour': { create: createFilipinoNight, shared: 'filipino', time: 'golden', sky: goldenSkyTexture, light: GOLDEN_LIGHT },
+  'filipino night': { create: createFilipinoNight, shared: 'filipino', time: 'night', sky: nightSkyTexture, light: NIGHT_LIGHT },
   'school classroom': { create: () => createSchool('classroom'), sky: daySkyTexture, light: SCHOOL_LIGHT.classroom },
   'school corridor': { create: () => createSchool('corridor'), sky: daySkyTexture, light: SCHOOL_LIGHT.corridor },
   'school campus': { create: () => createSchool('campus'), sky: daySkyTexture, light: SCHOOL_LIGHT.campus },
@@ -31,6 +45,8 @@ const SCENES = {
 
 // Studio backdrops: [top of the sky, horizon, floor]; null = a full scene (SCENES)
 export const BACKDROPS = {
+  'filipino day': null,
+  'filipino golden hour': null,
   'filipino night': null,
   'school classroom': null,
   'school corridor': null,
@@ -54,8 +70,9 @@ const CAMERA_PRESETS = {
   low: [new THREE.Vector3(1.5, 0.6, 6), new THREE.Vector3(0, 1.95, 0)],
   // the reverse of low: above the head looking down on the character
   high: [new THREE.Vector3(1.5, 6.2, 5.2), new THREE.Vector3(0, 1.4, 0)],
-  // super wide, almost straight down from high above: the character small in the scene
-  'birds eye': [new THREE.Vector3(0, 36, 7), new THREE.Vector3(0, 0.5, 0)],
+  // super wide from high above, tilted about 30° off straight down (not a flat
+  // map view): the character small in the scene, the place around him in depth
+  'birds eye': [new THREE.Vector3(0, 30, 17), new THREE.Vector3(0, 0.5, 0)],
 }
 
 const TILE = 4 // world units of one floor texture repeat
@@ -132,6 +149,7 @@ export function createStage(canvasParent) {
   key.shadow.normalBias = 0.02
   scene.add(key, key.target)
   const keyBase = key.position.clone() // the key light (and its shadow) follow the character
+  const keyDefault = keyBase.clone() // a scene's light may move it (a low sun)
   const fill = new THREE.DirectionalLight(0xffe6dc, 0.6)
   fill.position.set(-5, 2, 4)
   scene.add(fill)
@@ -160,12 +178,14 @@ export function createStage(canvasParent) {
     for (const s of Object.values(built)) s.group.visible = false
     const spec = SCENES[name]
     if (spec) {
-      if (!built[name]) {
-        built[name] = spec.create()
-        scene.add(built[name].group)
+      const id = spec.shared || name
+      if (!built[id]) {
+        built[id] = spec.create()
+        scene.add(built[id].group)
       }
-      scenery = built[name]
+      scenery = built[id]
       scenery.group.visible = true
+      if (spec.time) scenery.setTimeOfDay?.(spec.time)
       setObstacles(scenery.obstacles) // its walls, desks, trunks are solid
       ground.visible = false // each scene has its own ground
       skyTex = spec.sky()
@@ -182,6 +202,7 @@ export function createStage(canvasParent) {
       rim.color.set(L.rim[0])
       rim.intensity = L.rim[1]
       rim.position.set(...L.rim[2])
+      keyBase.copy(L.keyPos ? new THREE.Vector3(...L.keyPos) : keyDefault)
       scene.environmentIntensity = L.env
       scene.fog = new THREE.Fog(...L.fog)
       farWanted = L.far || 100
@@ -190,6 +211,7 @@ export function createStage(canvasParent) {
     farWanted = 100
     scenery = null
     setObstacles(null)
+    keyBase.copy(keyDefault)
     ground.visible = true
     for (const d of dayLight) {
       d.l.color.copy(d.color)
@@ -409,6 +431,22 @@ export function createStage(canvasParent) {
   gtao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.2, thickness: 1.2, scale: 1.1, samples: 16 })
   gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 })
   gtao.blendIntensity = 0.85
+  // The AO pass draws the scene's depth and normals with every surface solid, so
+  // glow sprites, light pools and window spills (see-through, no depth) would
+  // become dark squares of fake shadow. Leave them out of it, as three already
+  // does for points and lines.
+  gtao._overrideVisibility = function () {
+    const cache = this._visibilityCache
+    this.scene.traverse((o) => {
+      if (!o.visible) return
+      const m = o.material
+      const glow = o.isSprite || (m && !Array.isArray(m) && m.transparent && (m.depthWrite === false || m.blending === THREE.AdditiveBlending))
+      if (o.isPoints || o.isLine || o.isLine2 || glow) {
+        o.visible = false
+        cache.push(o)
+      }
+    })
+  }
   composer.addPass(gtao)
   const dof = new BokehDOFPass(scene, camera)
   composer.addPass(dof)
@@ -1057,6 +1095,134 @@ export function createStage(canvasParent) {
     camera.updateProjectionMatrix()
   }
 
+  // ---------- explore: drive the character yourself ----------
+  // Arrow keys / WASD move him relative to the screen (up = away from the
+  // camera), Shift runs, Q / E (or dragging) swing the camera round him. He
+  // stops at trunks, walls and the river like in a shot. The world scrolls under
+  // him as in the shots (he stays at the centre), so the scenery works unchanged.
+  const IDLE_SHOTS = [{ action: 'idle', seconds: 1e6, expression: 'happy' }]
+  const EXPLORE_GRADE = Object.fromEntries(GRADES.slice(1).map((g) => [g, g === DEFAULT_GRADE ? 1 : 0]))
+  let explore = null
+  function setExplore(on) {
+    if (!on) {
+      explore = null
+      camera.near = 0.1
+      camera.updateProjectionMatrix()
+      for (const m of members) m.chibi.root.visible = true
+      return
+    }
+    explore = { x: 0, z: 0, yaw: 0, walk: 0, run: 0, t: 0, camYaw: 0, camPitch: 0.27, camDist: 7.8, view: null }
+  }
+  // drag: sideways swings round him, up / down tilts the view (from near the
+  // ground to looking straight down)
+  function dragExplore(dx, dy = 0) {
+    if (!explore) return
+    explore.camYaw -= dx * 0.008
+    explore.camPitch = Math.min(1.45, Math.max(0.02, explore.camPitch + dy * 0.006))
+  }
+  // zoom: >1 moves out, <1 moves in (wheel, + / - keys)
+  function zoomExplore(f) {
+    if (explore) explore.camDist = Math.min(40, Math.max(2.2, explore.camDist * f))
+  }
+  // keys: { up, down, left, right, run, turnL, turnR } booleans
+  function exploreFrame(dt, keys) {
+    const ex = explore
+    if (!ex) return null
+    ex.t += dt
+    if (keys.turnL) ex.camYaw += dt * 1.6
+    if (keys.turnR) ex.camYaw -= dt * 1.6
+    if (keys.zoomIn) zoomExplore(Math.exp(-dt * 1.5))
+    if (keys.zoomOut) zoomExplore(Math.exp(dt * 1.5))
+    if (keys.tiltUp) ex.camPitch = Math.min(1.45, ex.camPitch + dt * 0.9)
+    if (keys.tiltDown) ex.camPitch = Math.max(0.02, ex.camPitch - dt * 0.9)
+    // input in screen space: up = away from the camera
+    const ix = (keys.right ? 1 : 0) - (keys.left ? 1 : 0)
+    const iz = (keys.down ? 1 : 0) - (keys.up ? 1 : 0)
+    const moving = ix !== 0 || iz !== 0
+    const c = Math.cos(ex.camYaw)
+    const s = Math.sin(ex.camYaw)
+    let dx = ix * c + iz * s
+    let dz = -ix * s + iz * c
+    const n = Math.hypot(dx, dz) || 1
+    dx /= n
+    dz /= n
+    // gait eases in and out, so the legs blend like a shot's walk
+    const wantRun = moving && keys.run ? 1 : 0
+    const wantWalk = moving && !keys.run ? 1 : 0
+    const ease = 1 - Math.exp(-dt * 7)
+    ex.walk += (wantWalk - ex.walk) * ease
+    ex.run += (wantRun - ex.run) * ease
+    const speed = ex.walk * SPEED.walk + ex.run * SPEED.run
+    if (moving) {
+      // turn toward where he is going (yaw 0 faces +z), quickly but not snapping
+      const want = Math.atan2(dx, dz)
+      let d = want - ex.yaw
+      while (d > Math.PI) d -= Math.PI * 2
+      while (d < -Math.PI) d += Math.PI * 2
+      ex.yaw += d * (1 - Math.exp(-dt * 10))
+      const fx = Math.sin(ex.yaw)
+      const fz = Math.cos(ex.yaw)
+      const [nx, nz] = stepAround(ex.x, ex.z, ex.x + fx * speed * dt, ex.z + fz * speed * dt, 0, 0)
+      ex.x = nx
+      ex.z = nz
+    }
+    // pose: idle, walk and run blended by the gait
+    const idle = Math.max(0, 1 - ex.walk - ex.run)
+    const pI = poseFor('idle', ex.t, false, ex.t, 1e6)
+    const pW = poseFor('walk', ex.t, false, ex.t, 1e6)
+    const pR = poseFor('run', ex.t, false, ex.t, 1e6)
+    const pose = {}
+    for (const k in pI) pose[k] = (pI[k] || 0) * idle + (pW[k] || 0) * ex.walk + (pR[k] || 0) * ex.run
+    pose.yaw = ex.yaw
+    const m = members[0]
+    for (const o of members) o.chibi.root.visible = o === m // the others wait off screen
+    chibi = m.chibi
+    applyPose(m.chibi.joints, pose)
+    m.chibi.updateFace(faceFor(locate(IDLE_SHOTS, ex.t), ex.t))
+    m.chibi.joints.head.visible = true
+    charPos.set(0, 0, 0)
+    key.position.copy(keyBase)
+    key.target.position.set(0, 0, 0)
+    const travel = { x: ex.x, z: ex.z }
+    groupAt = travel
+    ground.position.set(-(((ex.x % TILE) + TILE) % TILE), 0, -(((ex.z % TILE) + TILE) % TILE))
+    scenery?.update(travel, ex.t)
+    applyLight(1)
+    grade.setWeights(EXPLORE_GRADE)
+    povBlend = 0
+    // camera: behind and above him, following smoothly
+    // the swing, tilt and zoom ease toward what was asked, round him (not in a
+    // straight line through him)
+    if (!ex.view) ex.view = { yaw: ex.camYaw, pitch: ex.camPitch, dist: ex.camDist }
+    const v = ex.view
+    const k = 1 - Math.exp(-dt * 8)
+    v.yaw += (ex.camYaw - v.yaw) * k
+    v.pitch += (ex.camPitch - v.pitch) * k
+    v.dist += (ex.camDist - v.dist) * k
+    const lookY = 1.4 + Math.max(0, 2.2 - v.dist) * 0.2 // close up, look at his face
+    camTarget.set(0, lookY, 0)
+    camPos.set(Math.sin(v.yaw) * Math.cos(v.pitch) * v.dist, lookY + Math.sin(v.pitch) * v.dist, Math.cos(v.yaw) * Math.cos(v.pitch) * v.dist)
+    camPos.y = Math.max(0.4, camPos.y)
+    // the camera stays where it is put: if a tree or a wall comes between it and
+    // him, it blocks him (no pulling in)
+    camera.position.copy(camPos)
+    camera.lookAt(camTarget)
+    focusPoint.set(0, 1.4, 0)
+    // how loud the river is where he stands: near the bank, louder still by the falls
+    let water = 0
+    const o = scenery?.obstacles
+    if (o && o.list.length) {
+      const P = o.period
+      const tx = ((((ex.x + (o.offsetX || 0)) % P) + P) % P)
+      const bank = Math.max(0, Math.abs(ex.z - riverZ(tx, P)) - riverHalf(tx, P))
+      let fx = Math.abs(tx - RIVER.fallsX)
+      if (fx > P / 2) fx = P - fx
+      const falls = Math.hypot(fx, ex.z - riverZ(RIVER.fallsX, P))
+      water = 1.1 * Math.exp(-bank / 9) + 0.9 * Math.exp(-falls / 12)
+    }
+    return { x: ex.x, z: ex.z, moving: moving && speed > 0.3, running: ex.run > 0.5, water }
+  }
+
   function render() {
     if (camera.far !== farWanted) {
       camera.far = farWanted
@@ -1226,7 +1392,7 @@ export function createStage(canvasParent) {
     castReady,
     visibleShare,
     faceBlocked,
-    setTime, setSize, render, dispose, setOutline, setFreeCamera, setCharacter, setCast, setBackdrop, setAO, setDOF,
+    setTime, setSize, render, dispose, setOutline, setFreeCamera, setCharacter, setCast, setBackdrop, setAO, setDOF, setExplore, exploreFrame, dragExplore, zoomExplore,
     startPlacing, stopPlacing, setPlaceMode, setPlaceStart,
   }
   return api

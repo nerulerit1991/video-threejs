@@ -9,6 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { steadyGrades } from '../src/steadyGrade.js'
 import { noDeadAir } from '../src/deadAir.js'
 import { SFX_GROUPS, SFX_NAMES, sfxBudget } from '../src/audio/sfxLibrary.js'
+import { DIRECTOR_SYSTEM, directorPrompt, readDirection } from './narrationDirector.js'
 
 // Env vars set when this server is started from inside another Claude Code
 // session (e.g. the desktop app) make the SDK expect host-provided auth and
@@ -79,7 +80,9 @@ the gap between them is the suspense. End on the look across the distance and th
 // What each backdrop really looks like (from the scene files), so the story is
 // written for the place on screen and not for a place we cannot show.
 const SETTINGS = {
-  'filipino night': 'a Filipino barrio at NIGHT under a full moon: coconut palms, banana plants, mango trees, bamboo, a bahay kubo (nipa hut) with a warm lit window and a parol, fireflies, stars, grass underfoot. Rural and open; it is always night. No streets, cars, shops or buildings.',
+  'filipino day': 'a Filipino barrio by DAY under a blue sky: coconut palms, banana plants, mango trees, bamboo, a bahay kubo (nipa hut) with a parol; behind it a river with stepping stones, a waterfall off a mossy rock cliff, boulders, ferns and tall balete trees with vines. A dirt path runs through it, and at one corner a side road branches off past a small house hung with Christmas lights and a sari-sari store (a little neighbourhood shop with a grilled window and a sign). Rural; no cars or city buildings. It is always daytime.',
+  'filipino golden hour': 'a Filipino barrio in the late AFTERNOON (golden hour), a low warm sun and long shadows: coconut palms, banana plants, mango trees, bamboo, a bahay kubo (nipa hut) with a parol; behind it a river with stepping stones, a waterfall off a mossy rock cliff, boulders, ferns and tall balete trees with vines. A dirt path runs through it, and at one corner a side road branches off past a small house hung with Christmas lights and a sari-sari store (a little neighbourhood shop with a grilled window and a sign). Rural; no cars or city buildings. The lights are just coming on.',
+  'filipino night': 'a Filipino barrio at NIGHT under a full moon, fireflies and stars, the hut window, the store and the Christmas lights glowing: coconut palms, banana plants, mango trees, bamboo, a bahay kubo (nipa hut) with a parol; behind it a river with stepping stones, a waterfall off a mossy rock cliff, boulders, ferns and tall balete trees with vines. A dirt path runs through it, and at one corner a side road branches off past a small house hung with Christmas lights and a sari-sari store (a little neighbourhood shop with a grilled window and a sign). Rural; no cars or city buildings. It is always night.',
   'school classroom': 'a Filipino school CLASSROOM by day, indoors: rows of armchairs, a green chalkboard, barred windows, ceiling lights. One room.',
   'school corridor': 'a school CORRIDOR by day, indoors: a tiled hallway, classroom doors with room plates, a bulletin board, jalousie windows into the rooms.',
   'school campus': 'a school CAMPUS by day, outdoors: a three-storey school building, a flagpole with the Philippine flag, mango trees, a walkway, grass.',
@@ -100,12 +103,12 @@ export function sfxOf(v) {
 
 // Places a story might name, and the backdrops that can really show them.
 const PLACE_WORDS = [
-  { kind: 'a forest', words: ['forest', 'woods', 'jungle', 'gubat', 'kagubatan'], fits: ['filipino night'] },
+  { kind: 'a forest', words: ['forest', 'woods', 'jungle', 'gubat', 'kagubatan'], fits: ['filipino day', 'filipino golden hour', 'filipino night'] },
   { kind: 'the beach or the sea', words: ['beach', 'seashore', 'ocean', 'sea', 'dagat', 'dalampasigan', 'baybayin'], fits: ['sun city strip'] },
   { kind: 'a mountain', words: ['mountain', 'mountains', 'bundok', 'cliff', 'bangin'], fits: [] },
   { kind: 'a cave', words: ['cave', 'kweba', 'yungib'], fits: [] },
-  { kind: 'a river or lake', words: ['river', 'lake', 'ilog', 'lawa'], fits: [] },
-  { kind: 'a farm or rice field', words: ['farm', 'rice field', 'palayan', 'bukid'], fits: ['filipino night'] },
+  { kind: 'a river or lake', words: ['river', 'lake', 'ilog', 'lawa'], fits: ['filipino day', 'filipino golden hour', 'filipino night'] },
+  { kind: 'a farm or rice field', words: ['farm', 'rice field', 'palayan', 'bukid'], fits: ['filipino day', 'filipino golden hour', 'filipino night'] },
   { kind: 'a classroom', words: ['classroom', 'silid-aralan'], fits: ['school classroom', 'school corridor'] },
 ]
 // The places the story shows that the backdrop cannot (plain colours fit anything).
@@ -148,7 +151,7 @@ THE MAP IS BIG: "${opts.backdrop}" is a whole town. Use it: tell the story acros
 (2 to 4 for an episode, more for a long story), e.g. 'main street', 'the plaza', 'alley behind the store', 'the corner shop', 'the bridge'.
 Every shot has "place": a short name of where it happens. Shots in the same place use exactly the same name; a new name moves the
 story to another part of the town (the app cuts there and places everyone). Move places at real story beats (going somewhere,
-chasing something, later that day), often with a text card or a "cut". Within a place, let walks and runs travel (several seconds),
+chasing something, later that day), often with a text card. Within a place, let walks and runs travel (several seconds),
 not just stand in one spot.` : ''}
 
 Each shot is a few seconds of what the character does. Fields (use only the listed values):
@@ -160,6 +163,8 @@ Each shot is a few seconds of what the character does. Fields (use only the list
   the ground), "close slowly" = falling asleep or fainting, "closed" = eyes shut the whole shot. Leave it out for normal eyes.
 - "expression": one of ${list(opts.expressions)}.
 - "facing": one of ${list(opts.facings)}. "side" and "left" walk sideways across the scene (best for walking and running); "back" walks away into the backdrop; "front" faces the camera; "three" is a three-quarter view.
+  Keep the facing the same from shot to shot in a scene; change it only when the character really turns (to look at
+  something, to face someone, to walk off a new way). A standing character does not swing round between shots.
   "back" only for a silent moment (he walks off, or looks at something far ahead); NEVER on a shot where he talks or calls
   out (talk true): the viewer must see the face of whoever speaks. Never his back to us at the end of a street or at a wall.
 - "camera": one of ${list(opts.cameras)}. Pick it by what the moment is FOR (the director's rules below), never at random.
@@ -177,7 +182,7 @@ CAMERA RULES (every shot follows one of these; say to yourself why this camera, 
           Never for a scared or weak moment of the hero.
   "high"  HIGH ANGLE, looking down at him: vulnerability and weakness.
           Use when: he is hurt or lying on the ground ("lie down"); he is being chased; trapped or surrounded; feeling helpless or lost.
-  "birds eye" BIRD'S-EYE VIEW, straight down from far above: scale and geography; he is tiny and alone.
+  "birds eye" BIRD'S-EYE VIEW, from far above, slightly tilted: scale and geography; he is tiny and alone.
           Use when: he is lost (in a forest, in the streets); several people moving through an area; showing a big place from above;
           revealing the distance between him and the danger. Sparingly: once or twice an episode.
   "pov"   POV, through his eyes: immersion and suspense. The audience sees what he sees.
@@ -185,13 +190,19 @@ CAMERA RULES (every shot follows one of these; say to yourself why this camera, 
           mysterious person for the first time; runs away from something. Never for talking.
   "still" a fixed camera he walks or runs through (rarely).
   Rhythm: open each scene wide (where are we?) → full (who, doing what?) → close (how does he feel?). Follow a discovery with
-  pov (what he sees) and then a close (his reaction). Do not use the same camera more than 3 shots in a row.
+  pov (what he sees) and then a close (his reaction).
+  STEADY SCENES: do not over-use camera changes. Change the camera only when the moment needs a new one (a new place, a
+  discovery, a reaction that matters, the threat); otherwise keep the same camera for the next shot, even 2 to 4 shots in a
+  row. A calm scene may stay on one or two cameras; use more only in the curiosity and climax parts. Too many different
+  cameras and facings in one scene look restless.
 - "move": camera effect, one of ${list(opts.moves)}. Mostly "none"; use effects for emphasis. Always "none" when camera is "pov".
 - "light": one of ${list(opts.lights)}. "normal" unless the story gets darker (power out, clouds over the moon, fear).
 - "grade": one of ${list(opts.grades)}. ONE grade for the whole episode: "teal orange" (the show's normal look) on every shot. Do not
   change it from shot to shot or for a mood (use "light" and the expressions for mood). The only exception is a real flashback or
   memory: a run of at least 3 shots in a row all "sepia" or all "black & white", then back to the main grade.
-- "cut": true to start the shot at once (a hard cut: a new angle, a jump, a shock). false (default) blends smoothly from the last shot.
+- Shots change with a HARD CUT (like a real film edit); there are no transition shots. Never add a shot just to get from one
+  shot to the next. "blend": true glides the camera in from the last shot instead: use it very rarely, only for one slow
+  continuous move in a calm moment. Leave it out (false) everywhere else.
 - "talk": true when the character is the one speaking (their mouth moves, the line is in their own words and voice), false for third-person narration.
   DIALOGUE IS RARE. At most one "talk" shot in every 4 picture shots (a 12-shot episode has 3 spoken lines or fewer), and never
   the same character talking in two shots in a row. Spoken lines are short: 2 to 8 words ('Sino ka?', 'Tulong!', 'Hello? May tao ba?').
@@ -242,7 +253,7 @@ DIRECTING: you are a good film director. Tell the story GRADUALLY, beat by beat,
   runs as it gets dark" is not 3 shots, it is a slow climb, e.g.:
   1 wide, idle: the place, quiet (establish where we are)
   2 high, lie down, eyes open slowly: he wakes up on the ground (weak, small)
-  3 close, surprised, cut: he realises he doesn't know where he is
+  3 close, surprised: he realises he doesn't know where he is
   4 pov: what he sees, empty and strange
   5 full, idle, three: he gets up and looks around, hesitant
   6 full, talk: 'Hello? May tao ba?' (calm, curious)
@@ -252,14 +263,14 @@ DIRECTING: you are a good film director. Tell the story GRADUALLY, beat by beat,
   10 low: the shadow, a figure, closer (the threat looks big)
   11 full, run, light dark, shaky: he runs
   12 birds eye or high, run: how alone he is, the figure behind him
-  13 close, fear, cut: the cliffhanger beat → then the cliffhanger card
+  13 close, fear: the cliffhanger beat → then the cliffhanger card
 - ESCALATE step by step, never jump: expression neutral → surprised → fear → crying; action idle → walk → run;
   light normal → dim → dark → pitch dark; camera calm (wide/full) → tighter (close) and shakier as tension rises; low only for the threat, high when he is weak.
   Change only one or two of these per shot so the audience feels it build.
 - Give the audience time: let quiet shots breathe (a silent look-around, a wide of the empty place) before the next beat.
   Not every shot needs a line; silence builds tension.
 - Repeat a beat with a growing feeling when the story says "keeps on" (he calls out once calmly, later again in fear).
-- Use "cut": true for a sudden moment (a sound, a realisation, a scare); smooth blends for calm continuous motion.
+- Every shot is a cut: let the change of camera, face and action tell the jump. Silence and the shot's length set the pace.
 - Shape: setup (who, where, how he feels) → curiosity (something is off) → rising tension → climax → CLIFFHANGER.
 
 SCENES, STORY BEATS AND SHOTS: direct like a film director, in three levels.
@@ -273,12 +284,12 @@ SCENES, STORY BEATS AND SHOTS: direct like a film director, in three levels.
        Beat 5: Cut to black.  (a card, or the cliffhanger card)
   3. Film every beat with ONE OR MORE SHOTS, each chosen by the CAMERA RULES. One beat is not always one shot:
        Beat 1 "Kiko stops running": full, "run to walk" (his body slowing down) → close, fear, breathing hard.
-       Beat 2 "He notices a silhouette": close, surprised, cut (he sees something) → pov (the silhouette at the end of the street).
+       Beat 2 "He notices a silhouette": close, surprised (he sees something) → pov (the silhouette at the end of the street).
        Beat 3 "He slowly approaches": wide, walk (how far it is, how alone he is) → pov, walk (the figure getting closer).
-       Beat 4 "The woman turns around": low on her (who is she?) → close on him, surprised, cut.
+       Beat 4 "The woman turns around": low on her (who is she?) → close on him, surprised.
        Beat 5 "Cut to black": the cliffhanger card.
-     Inside a beat the shots are different angles on the same moment: never the same camera twice in a row in one beat.
-     A small beat is one shot; a big moment (a discovery, a scare) gets two or three: the action, what he sees, his reaction.
+     A small beat is one shot (most beats). Only a big moment (a discovery, a scare) gets two or three: the action, what he
+     sees, his reaction. Do not split a beat into extra angles just for variety.
   Every picture shot says its "scene" (the scene's short name, the same text for all its shots) and its "beat" (the beat's
   short description, the same text for every shot of that beat).
 
@@ -294,14 +305,14 @@ WATCH IT AS THE VIEWER. Before you answer, play the episode in your head as some
 
 STORY PARTS: every picture shot also has a "part", where its beat sits in the shape of the episode, in this order (a part never
 goes back to an earlier one). The part decides the pacing of its shots:
-  "setup"       who, where, how he feels. CALM: long shots (3-6 s), wide then full, smooth blends (no cuts), "move": "none",
+  "setup"       who, where, how he feels. CALM: long shots (3-6 s), wide then full, "move": "none",
                 normal light, quiet; lines are calm. The first shot is a wide of the place.
-  "curiosity"   something is off (a sound, a shadow, a light, a stranger). The noticing is a "cut" to a close-up (surprised),
+  "curiosity"   something is off (a sound, a shadow, a light, a stranger). The noticing is a close-up (surprised),
                 then pov (what he sees), then his reaction. Shots 2.5-4 s. The light may start to dim. A "curiosity" card fits here.
   "rising"      tension grows beat by beat: idle → walk → run, light dim → dark, faces surprised → fear. Shots get shorter
                 (2-4 s), cameras tighter (close, pov), "shaky" creeps in; low angle on the threat, high angle when he is chased
                 or weak. A "plan" or "time" card can fit here.
-  "climax"      the peak: the fastest part. Short shots (1.5-3 s), every shot a "cut", "shaky", run, fear; the darkest light;
+  "climax"      the peak: the fastest part. Short shots (1.5-3 s), "shaky", run, fear; the darkest light;
                 pov running, close fear, high or birds eye to show how close the danger is. Few or no lines.
   "cliffhanger" the sudden stop: one or two held shots (3-5 s) of the reveal cut short, a close-up of his face or a pov of what
                 he sees, silence or one short line, then the "cliffhanger" card.
@@ -313,7 +324,7 @@ goes back to an earlier one). The part decides the pacing of its shots:
 Use ${opts.minShots}-${opts.maxShots} shots unless the user asks for a different length.
 
 Reply exactly in this shape:
-{"title": "short episode title", "settingNote": "", "cast": [{"name": "${opts.cast[0].name}", "gender": "${opts.cast[0].gender}"}], "shots": [{"seconds": 3, "action": "idle", "expression": "neutral", "facing": "front", "camera": "wide", "move": "none", "light": "normal", "grade": "teal orange", "talk": false, "cut": false, "scene": "Kiko wakes up", "plan": "A quiet street at dawn, open both ways. Kiko lies alone in the middle of it. The viewer should wonder: where is he, and how did he get here?", "beat": "He opens his eyes in a strange place", "part": "setup", "who": "${opts.cast[0].name}", "with": [], "apart": false, ${opts.bigMap ? '"place": "main street", ' : ''}"narration": {"tl": "...", "en": "..."}, "tone": "story", "sfx": ["long wind"]}, {"card": true, "kind": "cliffhanger", "seconds": 4, "text": {"tl": "...\\nItutuloy…", "en": "...\\nTo be continued…"}}]}`
+{"title": "short episode title", "settingNote": "", "cast": [{"name": "${opts.cast[0].name}", "gender": "${opts.cast[0].gender}"}], "shots": [{"seconds": 3, "action": "idle", "expression": "neutral", "facing": "front", "camera": "wide", "move": "none", "light": "normal", "grade": "teal orange", "talk": false, "scene": "Kiko wakes up", "plan": "A quiet street at dawn, open both ways. Kiko lies alone in the middle of it. The viewer should wonder: where is he, and how did he get here?", "beat": "He opens his eyes in a strange place", "part": "setup", "who": "${opts.cast[0].name}", "with": [], "apart": false, ${opts.bigMap ? '"place": "main street", ' : ''}"narration": {"tl": "...", "en": "..."}, "tone": "story", "sfx": ["long wind"]}, {"card": true, "kind": "cliffhanger", "seconds": 4, "text": {"tl": "...\\nItutuloy…", "en": "...\\nTo be continued…"}}]}`
 }
 
 function parseJson(text) {
@@ -396,7 +407,6 @@ const LIGHT_ORDER = ['normal', 'dim', 'dark', 'pitch dark']
 export function directParts(shots, opts = {}) {
   const pics = shots.filter((s) => !s.card)
   let at = 0
-  let climaxShots = 0
   pics.forEach((s, k) => {
     const slot = PART_AT.findIndex((e) => (k + 0.5) / pics.length <= e)
     const guess = PARTS[slot < 0 ? PARTS.length - 1 : slot]
@@ -412,12 +422,11 @@ export function directParts(shots, opts = {}) {
       ? Math.ceil(Math.max(need, Math.min(hi, s.seconds, need + hold)) * 2) / 2
       : Math.ceil(Math.max(Math.min(lo, 2), Math.min(SILENT_MAX[s.part], s.seconds)) * 2) / 2
     if (s.part === 'setup') {
-      // calm: no shaking, no hard cuts after the opening, the light as it is
+      // calm: no shaking, the light as it is
       if (s.move === 'shaky') s.move = 'none'
-      if (k > 0) s.cut = false
     }
     if (s.part === 'climax') {
-      if (climaxShots++ > 0) s.cut = true // the fastest part: hard cuts
+      s.blend = false // the fastest part: never a glide
       if (s.camera !== 'pov' && s.move === 'none' && (opts.moves || ['shaky']).includes('shaky')) s.move = 'shaky'
     }
   })
@@ -463,7 +472,8 @@ export function shareStory(shots) {
 //  - lying on the ground is seen from above (high), never low or through his eyes
 //  - low angle is power: never on a scared, sad or crying hero (high instead)
 //  - POV is for looking, never for talking (close instead)
-//  - no camera more than 3 shots in a row
+//  - no camera more than 5 shots in a row (a scene may hold one camera; only a
+//    long run is broken up)
 const WEAK = new Set(['fear', 'sad', 'crying'])
 const OTHER_CAMERA = { close: 'full', full: 'close', wide: 'full', high: 'full', low: 'full', 'birds eye': 'wide' }
 export function directCameras(shots, cameras = []) {
@@ -474,7 +484,6 @@ export function directCameras(shots, cameras = []) {
   let first = true
   let run = 0
   let runCam = null
-  let prevShot = null
   for (const s of shots) {
     if (s.card) continue
     const place = String(s.place || '').toLowerCase()
@@ -486,12 +495,9 @@ export function directCameras(shots, cameras = []) {
     if (s.action === 'lie down' && (s.camera === 'low' || s.camera === 'pov')) set(s, 'high')
     if (s.camera === 'low' && WEAK.has(s.expression)) set(s, 'high')
     if (s.camera === 'pov' && s.talk) set(s, 'close')
-    // another shot of the same beat is another angle on the same moment
-    if (prevShot && s.beat && prevShot.beat === s.beat && prevShot.scene === s.scene && s.camera === prevShot.camera && OTHER_CAMERA[s.camera]) set(s, OTHER_CAMERA[s.camera])
-    prevShot = s
     if (s.camera === runCam) run++
     else (runCam = s.camera), (run = 1)
-    if (run > 3 && OTHER_CAMERA[s.camera]) {
+    if (run > 5 && OTHER_CAMERA[s.camera]) {
       set(s, OTHER_CAMERA[s.camera])
       runCam = s.camera
       run = 1
@@ -536,7 +542,7 @@ export function cleanShots(raw, opts) {
       light: pick(s?.light, opts.lights, 'normal'),
       grade: pick(s?.grade, opts.grades, 'teal orange'),
       talk: s?.talk === true,
-      cut: s?.cut === true,
+      ...(s?.blend === true ? { blend: true } : {}),
       ...(PARTS.includes(s?.part) ? { part: s.part } : {}),
       ...(TONES.includes(s?.tone) ? { tone: s.tone } : {}),
       // the story: which scene, and which beat (one story event) of it this shot films
@@ -708,8 +714,37 @@ export function createEpisodeRoutes(root, sendJson) {
     return true
   }
 
+  // The narration director: Claude directs the narrator's English lines for Chatterbox.
+  async function direct(req, res) {
+    let body
+    try {
+      body = await readBody(req)
+    } catch (error) {
+      sendJson(res, error.status || 400, { error: 'bad_request', message: error.message })
+      return true
+    }
+    const text = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
+    const lines = (Array.isArray(body.lines) ? body.lines : [])
+      .slice(0, 80)
+      .map((l) => ({ shot: Number(l?.shot) || 0, line: text(l?.line, 400), part: text(l?.part, 20), scene: text(l?.scene, 80), beat: text(l?.beat, 120), tone: text(l?.tone, 20) }))
+      .filter((l) => l.shot > 0 && l.line)
+    if (!lines.length) {
+      sendJson(res, 400, { error: 'no_lines', message: 'There are no English narrator lines to direct.' })
+      return true
+    }
+    try {
+      const answer = await askClaude(DIRECTOR_SYSTEM, directorPrompt(lines))
+      const directed = readDirection(parseJson(answer.text), lines.map((l) => l.shot))
+      sendJson(res, 200, { lines: directed, costUsd: answer.cost || null })
+    } catch (error) {
+      sendJson(res, 502, { error: 'ai_error', message: `The narration director could not finish (${error.message}).` })
+    }
+    return true
+  }
+
   return async function handle(req, res, pathname) {
     if (req.method === 'POST' && pathname === '/api/review') return review(req, res)
+    if (req.method === 'POST' && pathname === '/api/narrate/direct') return direct(req, res)
     if (req.method !== 'POST' || pathname !== '/api/episode') return false
     let body
     try {

@@ -20,6 +20,18 @@ const STEP_OVER = 0.5 // world units: lower than this he walks over it
 const HEAD = 2.6 // world units: higher than this (above the ground) he walks under it
 const MAX_SIDE = 220 // world units: a "piece" wider than this is a merged blob, not a wall
 const CELL = 1 // ground height samples every CELL world units
+// Characters keep this far (world units, about metres) from the end of the
+// model's ground, so no camera, not even POV, looks out past the map. On a
+// small map it is at most a fifth of its narrow side, so there is still room.
+const EDGE_MARGIN = 18
+const EDGE_RING = 1.5 // the distance to the edge is measured in rings this far apart
+const EDGE_DIRS = 12
+// A level camera (POV, full, close, low) sees the horizon: the end of the map's
+// ground that far away, with no building in between, shows as a bare plain.
+const HORIZON_FAR = 120
+const HORIZON_RAYS = 7 // across the width of the picture
+const HORIZON_PITCH = 0.35 // a camera looking down more steeply than this sees only ground
+const EYE_BAND = [1, 4] // height (above the street) where a wall blocks a level look
 
 // How much of a mesh's surface faces up (0..1), in world space.
 function upShare(geo, matrix) {
@@ -100,6 +112,32 @@ export function createModelCity(cfg) {
     return (lastY = (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz)
   }
 
+  // How far the ground goes on all round (x, z), in the current coordinates:
+  // 0 off the ground, Infinity past the margin (set once the model's size is known).
+  let edgeMargin = EDGE_MARGIN
+  const eyeWalls = new Set() // CELL squares where the drawn model stands at eye height
+  const edgeCache = new Map()
+  function edgeDist(x, z) {
+    const ix = Math.round(x / CELL)
+    const iz = Math.round(z / CELL)
+    const k = ix * 100003 + iz
+    let d = edgeCache.get(k)
+    if (d !== undefined) return d
+    d = Infinity
+    if (sample(ix, iz) === null) d = 0
+    else
+      ring: for (let r = EDGE_RING; r <= edgeMargin + EDGE_RING; r += EDGE_RING)
+        for (let a = 0; a < EDGE_DIRS; a++) {
+          const ang = (a / EDGE_DIRS) * Math.PI * 2
+          if (sample(Math.round((ix * CELL + Math.sin(ang) * r) / CELL), Math.round((iz * CELL + Math.cos(ang) * r) / CELL)) === null) {
+            d = r - EDGE_RING
+            break ring
+          }
+        }
+    edgeCache.set(k, d)
+    return d
+  }
+
   const ready = new GLTFLoader()
     .loadAsync(cfg.url)
     .then((gltf) => {
@@ -172,11 +210,14 @@ export function createModelCity(cfg) {
         }
         return best
       }
+      // the band along the edge no one walks into: at most a fifth of the map's narrow side
+      edgeMargin = Math.min(EDGE_MARGIN, 0.2 * Math.min(all.max.x - all.min.x, all.max.z - all.min.z))
       let start = { x: hx, z: hz, score: -1 }
       const span = cfg.search ?? 60 // 0 = start exactly at the hint
       for (let x = hx - span; x <= hx + span; x += 3)
         for (let z = hz - span; z <= hz + span; z += 3) {
           if (sample(Math.round(x / CELL), Math.round(z / CELL)) === null) continue
+          if (edgeDist(x, z) < edgeMargin) continue // too near the edge of the map
           const score = Math.min(room(x, z), 6) - Math.hypot(x - hx, z - hz) * 0.02
           if (score > start.score) start = { x, z, score }
         }
@@ -191,6 +232,7 @@ export function createModelCity(cfg) {
         g.geometry.computeBoundingSphere()
       }
       heights.clear()
+      edgeCache.clear() // measured before the shift
       top -= y0
       lastY = 0
       for (const [x0, z0, x1, z1] of walls) obstacles.boxes.push([x0 + shift.x, z0 + shift.z, x1 + shift.x, z1 + shift.z])
@@ -210,12 +252,15 @@ export function createModelCity(cfg) {
         floor.rotation.x = -Math.PI / 2
         floor.position.y = (Number.isFinite(low) ? low : 0) - 0.05
         floor.receiveShadow = true
+        floor.userData.floor = true
         drawn.push(floor)
       }
       // only where the model has ground can he walk (not off its edge or into the sea)
       obstacles.walkable = (x, z) => sample(Math.round(x / CELL), Math.round(z / CELL)) !== null
       const m = 2
       const [x0, z0, x1, z1] = [all.min.x + shift.x - m, all.min.z + shift.z - m, all.max.x + shift.x + m, all.max.z + shift.z + m]
+      obstacles.edgeMargin = edgeMargin
+      obstacles.edgeDist = edgeDist
       const t = 2
       obstacles.boxes.push([x0 - t, z0 - t, x1 + t, z0], [x0 - t, z1, x1 + t, z1 + t], [x0 - t, z0, x0, z1], [x1, z0, x1 + t, z1])
       obstacles.bounds = [x0, z0, x1, z1]
@@ -259,6 +304,31 @@ export function createModelCity(cfg) {
         city.add(mesh)
       }
       meshes.forEach((mesh) => mesh.geometry.dispose()) // the originals are not drawn
+      // where the model stands in the way at eye height: every triangle edge in
+      // the band, traced onto the grid (once; the horizon check reads it)
+      const a = new THREE.Vector3()
+      const b = new THREE.Vector3()
+      for (const mesh of drawn) {
+        if (mesh.userData.floor) continue
+        const pos = mesh.geometry.attributes.position
+        const idx = mesh.geometry.index
+        const count = idx ? idx.count : pos.count
+        const at = (k) => (idx ? idx.getX(k) : k)
+        for (let k = 0; k < count; k += 3)
+          for (let e = 0; e < 3; e++) {
+            a.fromBufferAttribute(pos, at(k + e))
+            b.fromBufferAttribute(pos, at(k + ((e + 1) % 3)))
+            if (Math.max(a.y, b.y) < EYE_BAND[0] || Math.min(a.y, b.y) > EYE_BAND[1]) continue
+            const len = Math.hypot(b.x - a.x, b.z - a.z)
+            if (len > 400) continue // a huge sheet, not a wall
+            const steps = Math.max(1, Math.ceil(len / (CELL * 0.5)))
+            for (let i = 0; i <= steps; i++) {
+              const x = a.x + ((b.x - a.x) * i) / steps
+              const z = a.z + ((b.z - a.z) * i) / steps
+              eyeWalls.add(Math.round(x / CELL) * 100003 + Math.round(z / CELL))
+            }
+          }
+      }
     })
     .catch((error) => {
       console.error(`${cfg.name} model could not load:`, error)
@@ -302,6 +372,8 @@ export function createModelCity(cfg) {
     for (let x = bx0 + mx; x <= bx1 - mx; x += stepX)
       for (let z = bz0 + mz; z <= bz1 - mz; z += stepZ) {
         if (obstacles.walkable && !obstacles.walkable(x, z)) continue
+        // well inside the margin: a scene there can look every way without seeing the edge
+        if (obstacles.edgeDist && obstacles.edgeDist(x, z) < Infinity) continue
         // street level, like the start (flat roofs are ground too, but not a place to stand)
         if (Math.abs(groundAt(x, z)) > 3) continue
         const r = room(x, z)
@@ -485,14 +557,39 @@ export function createModelCity(cfg) {
           }
         }
       const n = COLS * ROWS
+      // the horizon: look level across the map from the camera, in a fan over the
+      // picture's width. The first building really in the way (the drawn model at
+      // eye height, not a rough box) stops the look; the end of the ground before it is the edge.
+      let horizon = 0
+      const fwd = camera.getWorldDirection(new THREE.Vector3())
+      if (Math.abs(fwd.y) < HORIZON_PITCH) {
+        const yaw = Math.atan2(fwd.x, fwd.z)
+        const half = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect)
+        for (let k = 0; k < HORIZON_RAYS; k++) {
+          const a = yaw + half * ((k / (HORIZON_RAYS - 1)) * 2 - 1)
+          const sx = Math.sin(a)
+          const sz = Math.cos(a)
+          for (let d = 1; d <= HORIZON_FAR; d += CELL * 0.5) {
+            const ix = Math.round((ox + sx * d) / CELL)
+            const iz = Math.round((oz + sz * d) / CELL)
+            if (eyeWalls.has(ix * 100003 + iz)) break // a building in the way
+            if (sample(ix, iz) === null) {
+              horizon++
+              break
+            }
+          }
+        }
+      }
+      const horizonF = horizon / HORIZON_RAYS
       const blankF = blank / n
       const blankShare = hitAny ? blank / hitAny : 0
       const emptyF = empty / n
       const skyF = sky / n
       // shut in: at eye level there is nowhere to look (a wall across the whole view)
       const shut = eye ? eyeShut / eye : 0
-      const bad = Math.max(blankF * (blankShare > 0.7 ? 1 : 0.3), shut > 0.85 ? shut : 0) + emptyF * 1.5 + Math.max(0, skyF - 0.75) * 2
-      return { bad, blank: blankF, blankShare, empty: emptyF, sky: skyF, shut }
+      // any void at all is a bad view: the edge of the map must never show
+      const bad = Math.max(blankF * (blankShare > 0.7 ? 1 : 0.3), shut > 0.85 ? shut : 0) + (empty ? 0.4 + emptyF * 1.5 : 0) + (horizon ? 0.4 + horizonF : 0) + Math.max(0, skyF - 0.75) * 2
+      return { bad, blank: blankF, blankShare, empty: emptyF, sky: skyF, shut, horizon: horizonF }
     },
     update(travel) {
       const y = groundMeshes.length ? groundAt(travel.x, travel.z) : 0

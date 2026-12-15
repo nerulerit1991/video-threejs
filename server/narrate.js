@@ -2,9 +2,12 @@
 //  - Both languages: Microsoft Edge speech (fil-PH and en-US neural voices),
 //    free and key-free. The same voices Azure sells, read aloud without an account.
 //    Only the narration text leaves this PC; nothing is stored by us.
-//  - English, "chatterbox": Chatterbox (Resemble AI, MIT), on this PC's GPU: the
-//    most human, emotional English voice; slower (seconds a line, a minute to load).
-//    If it fails, the line is said by Edge's Andrew instead.
+//  - English, "chatterbox": Chatterbox (Resemble AI, MIT), on this PC's GPU, in a
+//    deep male narrator voice copied from assets/voices/narrator_ref.wav (made
+//    with Kokoro from Hugging Face). A line may come "directed": segments from
+//    the narration director (episode.js), each with its own emotion, speed and
+//    pauses. Slower (seconds a line, a minute to load). If it fails, the line is
+//    said by Edge's Christopher instead.
 //  - English fallback: Kokoro-82M, offline on this PC, used if Edge cannot be reached.
 // Results are cached on disk by (engine, voice, speed, text), so a line is only
 // synthesised once.
@@ -40,6 +43,25 @@ export const VOICES = {
 
 export const MOODS = ['story', 'warm', 'calm', 'happy', 'excited', 'sad', 'scary', 'mysterious', 'tense', 'urgent', 'whisper', 'angry']
 export const PAUSES = ['short', 'normal', 'long']
+// the deliveries the narration director may ask Chatterbox for (tts_chatterbox.py)
+export const DIRECTED = ['story', 'warm', 'peaceful', 'calm', 'happy', 'excited', 'sad', 'emotional', 'scary', 'mysterious', 'suspense', 'tense', 'reveal', 'cliffhanger', 'urgent', 'danger', 'whisper', 'angry']
+
+// A directed line, made safe: at most 12 segments of plain text, known
+// emotions, speed 0.75 to 1.1, pauses up to 2.5 s. null if there are none.
+export function cleanSegments(list) {
+  if (!Array.isArray(list)) return null
+  const out = list
+    .slice(0, 12)
+    .map((g) => ({
+      text: String(g?.text || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+      emotion: DIRECTED.includes(g?.emotion) ? g.emotion : 'story',
+      speed: Math.round(Math.min(1.1, Math.max(0.75, Number(g?.speed) || 1)) * 100) / 100,
+      pause_before_ms: Math.round(Math.min(2500, Math.max(0, Number(g?.pause_before_ms) || 0))),
+      pause_after_ms: Math.round(Math.min(2500, Math.max(0, Number(g?.pause_after_ms) || 0))),
+    }))
+    .filter((g) => /\w/.test(g.text))
+  return out.length ? out : null
+}
 
 // One Python worker per engine (each one loads once, then answers in order).
 const workers = new Map()
@@ -84,10 +106,10 @@ function pythonWorker(script, label) {
   proc.on('close', (code) => fail(`${label} stopped (${code}): ${log.trim().split('\n').pop() || ''}`))
   proc.stdin.on('error', () => {})
   const worker = {
-    say(text, voice, speed, mood, pause, out, pitch = 0) {
+    say(text, voice, speed, mood, pause, out, pitch = 0, segments = null) {
       return new Promise((resolve, reject) => {
         waiting.push({ resolve, reject })
-        proc.stdin.write(JSON.stringify({ text, voice, speed, mood, pause, pitch, out }) + '\n')
+        proc.stdin.write(JSON.stringify({ text, voice, speed, mood, pause, pitch, out, segments }) + '\n')
       })
     },
   }
@@ -97,8 +119,8 @@ function pythonWorker(script, label) {
 
 const edge = (text, voice, speed, mood, pause, out, pitch = 0) =>
   pythonWorker('tts_edge.py', 'Edge speech').say(text, voice, speed, mood, pause, out, pitch)
-const chatterbox = (text, speed, mood, pause, out, pitch = 0) =>
-  pythonWorker('tts_chatterbox.py', 'Chatterbox').say(text, 'chatterbox', speed, mood, pause, out, pitch)
+const chatterbox = (text, speed, mood, pause, out, pitch = 0, segments = null) =>
+  pythonWorker('tts_chatterbox.py', 'Chatterbox').say(text, 'chatterbox', speed, mood, pause, out, pitch, segments)
 const kokoro = (text, voice, speed, out) => pythonWorker('tts_kokoro.py', 'Kokoro').say(text, voice, speed, out)
 
 export function createNarrateRoutes(root, sendJson) {
@@ -120,13 +142,18 @@ export function createNarrateRoutes(root, sendJson) {
     // a character's own pitch, in Hz (the narrator: 0)
     const pitch = Math.round(Math.min(40, Math.max(-20, Number(body.pitch) || 0)))
     if (!VOICES[lang].includes(voice)) return sendJson(res, 400, { error: 'bad_voice', message: 'Unknown voice.' })
+    // directed delivery: only Chatterbox reads it (Edge says the plain line)
+    const segments = voice === 'chatterbox' ? cleanSegments(body.segments) : null
     if (!text) return sendJson(res, 400, { error: 'no_text', message: 'Nothing to say.' })
 
     await mkdir(cacheDir, { recursive: true })
     // The version is part of the key: a change in how a line is spoken makes a new file,
     // so an old recording can never be played again.
-    const engine = voice === 'chatterbox' ? 'cb4' : 'edge9'
-    const hash = createHash('sha1').update(JSON.stringify(pitch ? [engine, lang, voice, speed.toFixed(2), mood, pause, text, pitch] : [engine, lang, voice, speed.toFixed(2), mood, pause, text])).digest('hex')
+    const engine = voice === 'chatterbox' ? 'cb5' : 'edge9'
+    const key = [engine, lang, voice, speed.toFixed(2), mood, pause, text]
+    if (pitch) key.push(pitch)
+    if (segments) key.push(segments)
+    const hash = createHash('sha1').update(JSON.stringify(key)).digest('hex')
     const file = path.join(cacheDir, `${hash}.wav`)
     try {
       await stat(file)
@@ -136,12 +163,12 @@ export function createNarrateRoutes(root, sendJson) {
       try {
         if (voice === 'chatterbox') {
           try {
-            await chatterbox(text, speed, mood, pause, tmp, pitch)
+            await chatterbox(text, speed, mood, pause, tmp, pitch, segments)
           } catch (error) {
             // the GPU voice failed (not installed, out of memory): Edge says it instead
             console.warn(`[narrate] Chatterbox failed, using Edge: ${error.message}`)
             standIn = true
-            await edge(text, 'en-US-AndrewMultilingualNeural', speed, mood, pause, tmp, pitch)
+            await edge(text, 'en-US-ChristopherNeural', speed, mood, pause, tmp, pitch)
           }
         } else await edge(text, voice, speed, mood, pause, tmp, pitch)
       } catch (error) {

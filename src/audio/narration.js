@@ -21,7 +21,7 @@ export const VOICES = {
     ['en-US-AvaMultilingualNeural', 'Ava (US, female, natural)'],
     ['en-US-EmmaMultilingualNeural', 'Emma (US, female, soft)'],
     ['en-GB-SoniaNeural', 'Sonia (UK, female)'],
-    ['chatterbox', 'Chatterbox (casual, young, emotional; not a narrator; runs on this PC)'],
+    ['chatterbox', 'Chatterbox (deep cinematic narrator, directed by Claude; runs on this PC, slower)'],
   ],
 }
 
@@ -80,14 +80,14 @@ export const LINE_DELAY = 0.25 // seconds after the shot starts
 const cache = new Map()
 let decoder = null
 
-async function fetchOnce(lang, voice, text, speed, mood, pause, pitch = 0) {
-  const key = JSON.stringify([lang, voice, text, speed.toFixed(2), mood, pause, pitch])
+async function fetchOnce(lang, voice, text, speed, mood, pause, pitch = 0, segments = null) {
+  const key = JSON.stringify([lang, voice, text, speed.toFixed(2), mood, pause, pitch, segments])
   if (cache.has(key)) return cache.get(key)
   const p = (async () => {
     const res = await fetch('/api/narrate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lang, voice, text, speed, mood, pause, pitch }),
+      body: JSON.stringify({ lang, voice, text, speed, mood, pause, pitch, segments }),
     })
     if (!res.ok) {
       const info = await res.json().catch(() => ({}))
@@ -106,13 +106,21 @@ async function fetchOnce(lang, voice, text, speed, mood, pause, pitch = 0) {
 // rushed, so the shots should be given enough time instead.
 // The mood sets the emotion and the pause length sets the silences between phrases.
 // pitch: a character's own voice pitch in Hz (0 = as the voice is).
-export async function speakLine(lang, voice, text, room, mood = 'story', pause = 'normal', pitch = 0) {
-  let buf = await fetchOnce(lang, voice, text, 1, mood, pause, pitch)
+// segments: the narration director's delivery for this line (Chatterbox only), or null.
+export async function speakLine(lang, voice, text, room, mood = 'story', pause = 'normal', pitch = 0, segments = null) {
+  let buf = await fetchOnce(lang, voice, text, 1, mood, pause, pitch, segments)
   if (buf.duration > room * 1.03 && room > 0.5) {
     const speed = Math.min(1.05, (buf.duration / room) * 1.01)
-    buf = await fetchOnce(lang, voice, text, Math.round(speed * 20) / 20, mood, pause, pitch)
+    buf = await fetchOnce(lang, voice, text, Math.round(speed * 20) / 20, mood, pause, pitch, segments)
   }
   return buf
+}
+
+// The narration director's delivery for a shot's narrator line: only for
+// Chatterbox in English, and only while the line is still the one it directed.
+export function directionFor(shot, lang, voice, line) {
+  if (lang !== 'en' || voice !== 'chatterbox' || !shot?.direction) return null
+  return shot.direction.text === line ? shot.direction.segments : null
 }
 
 export async function narrationStatus() {

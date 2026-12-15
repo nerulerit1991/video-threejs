@@ -14,7 +14,7 @@ function rng(seed) {
 }
 
 // Value noise on a periodic lattice (so the texture tiles), several octaves.
-function fbm(size, cells, octaves, seed, gain = 0.5) {
+export function fbm(size, cells, octaves, seed, gain = 0.5) {
   const out = new Float32Array(size * size)
   let amp = 1
   let total = 0
@@ -55,7 +55,7 @@ const smooth = (a, b, x) => {
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]
 
-function toTexture(canvas, { srgb = true, repeat = [1, 1] } = {}) {
+export function toTexture(canvas, { srgb = true, repeat = [1, 1] } = {}) {
   const t = new THREE.CanvasTexture(canvas)
   if (srgb) t.colorSpace = THREE.SRGBColorSpace
   t.wrapS = t.wrapT = THREE.RepeatWrapping
@@ -65,7 +65,7 @@ function toTexture(canvas, { srgb = true, repeat = [1, 1] } = {}) {
 }
 
 // Normal map from a height field (wraps at the edges so it tiles).
-function normalMap(height, w, h, strength) {
+export function normalMap(height, w, h, strength) {
   const c = document.createElement('canvas')
   c.width = w
   c.height = h
@@ -430,7 +430,9 @@ function tuftGeometry() {
   return g
 }
 
-export function createNightGround() {
+// opts.keepGLSL: GLSL defining float keepExtra(vec2 worldXZ, vec2 travel),
+// 0 where tufts must not grow (water), 1 elsewhere.
+export function createNightGround(opts = {}) {
   const disposables = []
   const D = (x) => (disposables.push(x), x)
   const SIZE = 120
@@ -518,7 +520,8 @@ export function createNightGround() {
   }
   tuftMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uni)
-    sh.vertexShader = 'uniform vec2 uTravel;\nuniform float uTime;\nuniform float uPathZ;\n' + sh.vertexShader.replace(
+    const extra = opts.keepGLSL || 'float keepExtra(vec2 w, vec2 tr) { return 1.0; }'
+    sh.vertexShader = 'uniform vec2 uTravel;\nuniform float uTime;\nuniform float uPathZ;\n' + extra + '\n' + sh.vertexShader.replace(
       '#include <project_vertex>',
       `vec4 mvPosition = vec4(transformed, 1.0);
       #ifdef USE_INSTANCING
@@ -534,7 +537,7 @@ export function createNightGround() {
       mvPosition.xz += p - root.xz;
       // keep the path clear (tufts thin out toward its edges)
       float dz = abs(p.y - uPathZ);
-      float keep = smoothstep(${(PATH_W * 0.38).toFixed(2)}, ${(PATH_W * 0.56).toFixed(2)}, dz);
+      float keep = smoothstep(${(PATH_W * 0.38).toFixed(2)}, ${(PATH_W * 0.56).toFixed(2)}, dz) * keepExtra(p, uTravel);
       mvPosition.y *= keep;
       // sway in the night breeze, more at the tips
       float tip = transformed.y * transformed.y * 12.0;

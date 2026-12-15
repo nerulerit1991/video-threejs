@@ -1,14 +1,28 @@
 // "Filipino night" backdrop: a full moon over a barrio — coconut palms, banana
 // plants, mango trees, bamboo, a bahay kubo with a warm window and a parol,
-// fireflies (alitaptap) and stars. All procedural, no image files.
+// fireflies (alitaptap) and stars. Behind the barrio the forest goes on
+// (forest.js): a river with stepping stones, a waterfall off a mossy cliff,
+// boulders, ferns, tree ferns and tall balete trees with hanging vines. At
+// one corner a side road leaves the path toward the camera, past a house hung
+// with Christmas lights and a sari-sari store (barrio.js).
+// All procedural, no image files.
 //
 // The trees sit behind the character and scroll sideways with its walk (tiled,
 // so they never run out). The moon and stars stay put in the sky.
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { createNightGround, barkTextures, leafTextures } from './ground.js'
+import { riverZ, riverHalf, riverKeepGLSL, populateForest, createWater, canopyRidge, rockTextures, fern, boulder } from './forest.js'
+import { acaciaTree, papayaTree } from './trees2.js'
+import { YARD, HOUSE2, YARD_SOLIDS } from './yard.js'
+import { SIDE_ROAD, STORE, HOUSE, createBarrio, barrioBoxes, barrioKeepGLSL, barrioSolids, POLE_X, POLES } from './barrio.js'
+import { abandonedJeep, JEEP } from './jeep.js'
 
 const PERIOD = 44 // width of one tile of scenery (world units); tiles repeat sideways
+// Trees and the hut are sized to the character (about 3 units tall, 3.9 with a
+// salakot): a coconut palm stands several times his height.
+export const TREE = 1.7
+const KUBO = 1.8
 
 export function rng(seed) {
   let s = seed
@@ -16,7 +30,7 @@ export function rng(seed) {
 }
 
 // Make every geometry mergeable: non-indexed, with uv and a vertex color.
-function prep(g, color = '#ffffff') {
+export function prep(g, color = '#ffffff') {
   let geo = g.index ? g.toNonIndexed() : g
   if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2))
   if (!geo.attributes.normal) geo.computeVertexNormals()
@@ -266,6 +280,41 @@ function moonTexture() {
   })
 }
 
+// Late afternoon: deep blue overhead going to orange and a bright peach glow
+// at the horizon, with a few clouds lit pink and gold from below.
+export function goldenSkyTexture() {
+  return canvasTex(1024, 1024, (g, w, h) => {
+    const grad = g.createLinearGradient(0, 0, 0, h)
+    grad.addColorStop(0, '#3a4f8a')
+    grad.addColorStop(0.35, '#9a7aa8')
+    grad.addColorStop(0.62, '#f0a070')
+    grad.addColorStop(0.82, '#ffc888')
+    grad.addColorStop(1, '#ffe0b0')
+    g.fillStyle = grad
+    g.fillRect(0, 0, w, h)
+    const r = rng(17)
+    for (let i = 0; i < 10; i++) {
+      const cx = r() * w
+      const cy = h * (0.25 + r() * 0.4)
+      for (let k = 0; k < 8; k++) {
+        const x = cx + (r() - 0.5) * 260
+        const y = cy + (r() - 0.5) * 22
+        const rx = 50 + r() * 70
+        const c = g.createRadialGradient(x, y, 0, x, y, rx)
+        c.addColorStop(0, `rgba(255,${150 + r() * 60},${120 + r() * 40},0.55)`)
+        c.addColorStop(1, 'rgba(255,170,140,0)')
+        g.fillStyle = c
+        g.save()
+        g.translate(x, y)
+        g.scale(1, 0.28)
+        g.translate(-x, -y)
+        g.fillRect(x - rx, y - rx, rx * 2, rx * 2)
+        g.restore()
+      }
+    }
+  })
+}
+
 export function nightSkyTexture() {
   return canvasTex(1024, 1024, (g, w, h) => {
     const grad = g.createLinearGradient(0, 0, 0, h)
@@ -297,7 +346,7 @@ const shade = (c, k) => c.clone().multiplyScalar(k)
 
 // Collects triangles with a uv and colour per vertex. Normals are given per
 // vertex (foliage cards) or computed flat (thin leaflets).
-class Builder {
+export class Builder {
   constructor() {
     this.p = []
     this.u = []
@@ -326,7 +375,7 @@ class Builder {
 
 // A tube along a curve with a radius and colour per ring, smooth normals.
 // radiusAt(t, ring) and colorAt(t, side, ring) shape it (trunks, branches, culms).
-function tube(points, seg, rad, radiusAt, colorAt, uvScale = 0.8) {
+export function tube(points, seg, rad, radiusAt, colorAt, uvScale = 0.8) {
   const curve = new THREE.CatmullRomCurve3(points)
   const frames = curve.computeFrenetFrames(seg, false)
   const len = curve.getLength()
@@ -367,7 +416,7 @@ function tube(points, seg, rad, radiusAt, colorAt, uvScale = 0.8) {
 
 // Points of a stem that leaves `base` heading along `dir` (horizontal) at
 // `elev` radians above the horizon and bends down by `bend` radians by its end.
-function arcPoints(base, dir, elev, length, bend, n, curl = 1.4) {
+export function arcPoints(base, dir, elev, length, bend, n, curl = 1.4) {
   const pts = [base.clone()]
   const p = base.clone()
   for (let i = 1; i <= n; i++) {
@@ -379,7 +428,7 @@ function arcPoints(base, dir, elev, length, bend, n, curl = 1.4) {
 }
 
 // Position and direction a fraction `t` of the way along a polyline.
-function along(pts, t) {
+export function along(pts, t) {
   const f = Math.min(0.9999, Math.max(0, t)) * (pts.length - 1)
   const i = Math.floor(f)
   const p = pts[i].clone().lerp(pts[i + 1], f - i)
@@ -396,7 +445,7 @@ function sideOf(tan, fallback) {
 
 // ----- coconut palm -----
 // A frond: a thin rachis with two rows of narrow leaflets hanging in a V.
-function palmFrond(top, dir, elev, L, bend, age, nLeaf, r, b, out, dead = false) {
+export function palmFrond(top, dir, elev, L, bend, age, nLeaf, r, b, out, dead = false) {
   const pts = arcPoints(top, dir, elev, L, bend, 16)
   const leafCol = dead ? C('#6b5634') : C(r() > 0.5 ? '#3d7436' : '#467f3a').lerp(C('#7d8a3a'), age * 0.45)
   const tipCol = dead ? C('#4f3f26') : leafCol.clone().lerp(C('#a08a44'), 0.25 + age * 0.4)
@@ -442,7 +491,7 @@ function coconutPalm(x, z, h, lean, r, out, detail = 1) {
   const grey = C('#958b7a')
   const scar = C('#4e4236')
   const tint = 0.85 + r() * 0.3
-  const sc = Math.min(1.2, Math.max(0.85, h / 6.5))
+  const sc = Math.min(2.3, Math.max(0.85, h / 6.5))
   out.bark.push(prep(tube(pts, Math.round(h * 9), 12,
     (t, i) => (0.21 - 0.08 * t) * sc * (1 + 0.8 * Math.exp(-t * 20)) * (i % 2 === 0 ? 1.06 : 1), // root flare + leaf-scar rings
     (t, j, i) => shade(i % 2 === 0 ? scar : bark.clone().lerp(grey, 0.5 + 0.5 * Math.sin(i * 1.7 + j)), tint * (t > 0.93 ? 0.8 : 1)),
@@ -592,7 +641,7 @@ function bananaPlant(x, z, r, out, s = 1, sucker = false) {
 // Quads with the leafy card texture scattered around `center`. Their normals
 // point away from the canopy's middle, so the crown shades like one rounded
 // mass instead of flat planes; colour darkens toward the inside and bottom.
-function foliageCards(b, center, spread, count, size, canopyC, canopyR, col, r) {
+export function foliageCards(b, center, spread, count, size, canopyC, canopyR, col, r) {
   for (let i = 0; i < count; i++) {
     const c = center.clone().add(V(r() - 0.5, (r() - 0.5) * 0.8, r() - 0.5).multiplyScalar(spread * 2))
     const n = V(r() - 0.5, r() - 0.5, r() - 0.5).normalize()
@@ -615,7 +664,7 @@ function foliageCards(b, center, spread, count, size, canopyC, canopyR, col, r) 
 // ----- mango tree -----
 // Push a sphere's vertices in and out (leafy lumps) and vary its colour:
 // darker underneath and in the hollows, lighter on top.
-function lumpy(geo, rad, r, color) {
+export function lumpy(geo, rad, r, color) {
   const pos = geo.attributes.position
   const base = new THREE.Color(color)
   const cols = new Float32Array(pos.count * 3)
@@ -645,9 +694,9 @@ function lumpy(geo, rad, r, color) {
 }
 
 const BARK = C('#5a4838')
-const barkCol = (t, j, i) => shade(BARK, 0.8 + 0.2 * Math.sin(j * 2.1 + i))
+export const barkCol = (t, j, i) => shade(BARK, 0.8 + 0.2 * Math.sin(j * 2.1 + i))
 
-function branch(start, dir, len, r0, depth, r, out, tips) {
+export function branch(start, dir, len, r0, depth, r, out, tips) {
   const jit = V(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(len * 0.25)
   const mid = start.clone().addScaledVector(dir, len * 0.5).add(jit)
   const end = start.clone().addScaledVector(dir, len).addScaledVector(UP, len * 0.08)
@@ -700,19 +749,19 @@ export function mangoTree(x, z, s, r, out) {
 }
 
 // ----- bamboo -----
-function bambooClump(x, z, r, out) {
+function bambooClump(x, z, r, out, s = 1) {
   const b = new Builder()
   const n = 10 + Math.floor(r() * 5)
   for (let i = 0; i < n; i++) {
-    const ox = x + (r() - 0.5) * 1.0
-    const oz = z + (r() - 0.5) * 1.0
-    const h = 5.5 + r() * 3.5
-    const rad0 = 0.05 + r() * 0.035
+    const ox = x + (r() - 0.5) * 1.0 * s
+    const oz = z + (r() - 0.5) * 1.0 * s
+    const h = (5.5 + r() * 3.5) * s
+    const rad0 = (0.05 + r() * 0.035) * s
     const az = Math.atan2(oz - z, ox - x) + (r() - 0.5) * 0.6
     const dir = V(Math.cos(az), 0, Math.sin(az))
     // near vertical culms that arch outward at the top
     const pts = arcPoints(V(ox, 0, oz), dir, 1.5 - r() * 0.15, h, 0.55 + r() * 0.6, 12, 2.2)
-    const nodes = Math.round(h / 0.38)
+    const nodes = Math.round(h / (0.38 * s))
     const base = C(r() > 0.35 ? '#6f9a3a' : '#9c9a4c')
     const node = C('#46602a')
     out.bark.push(prep(tube(pts, nodes * 2, 8,
@@ -729,8 +778,8 @@ function bambooClump(x, z, r, out) {
       const outv = new THREE.Vector3().crossVectors(UP, right).normalize()
       if (r() < 0.5) outv.negate()
       const down = V(0, -0.75, 0).addScaledVector(outv, 0.65).normalize()
-      const w = 0.6 + r() * 0.35
-      const hgt = 1.0 + r() * 0.5
+      const w = (0.6 + r() * 0.35) * s
+      const hgt = (1.0 + r() * 0.5) * s
       const tl = p.clone().addScaledVector(right, -w / 2)
       const tr = p.clone().addScaledVector(right, w / 2)
       const nrm = outv.clone().addScaledVector(UP, 0.6).normalize()
@@ -833,6 +882,8 @@ export function createFilipinoNight() {
   bark.map.repeat.set(1, 1)
   leaves.map.repeat.set(3, 3)
   leaves.normal.repeat.set(3, 3)
+  const rockTex = rockTextures()
+  for (const t of [rockTex.map, rockTex.normal]) D(t).repeat.set(2, 2)
   const mats = {
     bark: D(new THREE.MeshStandardMaterial({ vertexColors: true, map: bark.map, normalMap: bark.normal, normalScale: new THREE.Vector2(1.5, 1.5), roughness: 0.95 })),
     frond: D(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.7 })),
@@ -841,6 +892,8 @@ export function createFilipinoNight() {
     banana: D(new THREE.MeshStandardMaterial({ vertexColors: true, map: bananaTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.65 })),
     canopy: D(new THREE.MeshStandardMaterial({ vertexColors: true, map: leaves.map, normalMap: leaves.normal, normalScale: new THREE.Vector2(1.6, 1.6), roughness: 0.8 })),
     solid: D(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 })),
+    rock: D(new THREE.MeshStandardMaterial({ vertexColors: true, map: rockTex.map, normalMap: rockTex.normal, normalScale: new THREE.Vector2(1.3, 1.3), roughness: 0.88 })),
+    vine: D(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })),
     wood: D(new THREE.MeshStandardMaterial({ color: '#5a4530', roughness: 0.85 })),
     bamboo: D(new THREE.MeshStandardMaterial({ color: '#9a8a52', roughness: 0.7 })),
     sawali: D(new THREE.MeshStandardMaterial({ map: D(sawaliTexture()), roughness: 0.85 })),
@@ -855,12 +908,13 @@ export function createFilipinoNight() {
 
   // One tile of plants, merged into a few meshes.
   const r = rng(42)
-  const out = { bark: [], frond: [], banana: [], canopy: [], foliage: [], bambooLeaf: [], solid: [] }
+  const out = { bark: [], frond: [], banana: [], canopy: [], foliage: [], bambooLeaf: [], solid: [], rock: [], vine: [] }
   const taken = []
-  const place = (minZ, maxZ, gap) => {
+  const place = (minZ, maxZ, gap, minX = 0, maxX = PERIOD) => {
     for (let k = 0; k < 40; k++) {
-      const x = r() * PERIOD
+      const x = minX + r() * (maxX - minX)
       const z = minZ + r() * (maxZ - minZ)
+      if (Math.abs(z - riverZ(x, PERIOD)) < riverHalf(x, PERIOD) + 0.4 + gap * 0.25) continue // not in the river
       if (taken.every(([tx, tz, tg]) => Math.hypot(tx - x, tz - z) > Math.max(gap, tg))) {
         taken.push([x, z, gap])
         return [x, z]
@@ -871,17 +925,73 @@ export function createFilipinoNight() {
   // keep a clearing around the hut
   const hutX = 15
   const hutZ = -15
-  taken.push([hutX, hutZ, 4.2])
+  taken.push([hutX, hutZ, 4.2 * KUBO])
   // near row (just behind the character), mid rows, and a dense far tree line
   // Solid footprints [x, z, radius] in tile coordinates: what the character
   // bumps into (trunk bases, bamboo clumps, the hut). Leaves and fronds are not solid.
-  const solids = [[hutX, hutZ, 1.75]]
-  for (let i = 0; i < 9; i++) { const p = place(-9, -6.5, 2.6); if (p) { bananaPlant(p[0], p[1], r, out); solids.push([p[0], p[1], 0.22]) } }
-  for (let i = 0; i < 12; i++) { const p = place(-13, -7, 3.2); if (p) { coconutPalm(p[0], p[1], 5 + r() * 2.5, 0.6 + r() * 1.4, r, out); solids.push([p[0], p[1], 0.32]) } }
-  for (let i = 0; i < 5; i++) { const p = place(-16, -10, 3.5); if (p) { bambooClump(p[0], p[1], r, out); solids.push([p[0], p[1], 0.65]) } }
-  for (let i = 0; i < 8; i++) { const p = place(-26, -14, 4.5); if (p) { const s = 1 + r() * 0.5; mangoTree(p[0], p[1], s, r, out); solids.push([p[0], p[1], 0.36 * s]) } }
-  for (let i = 0; i < 14; i++) { const p = place(-34, -20, 3.5); if (p) { coconutPalm(p[0], p[1], 6 + r() * 3, 0.4 + r() * 1.6, r, out, 0.75); solids.push([p[0], p[1], 0.32]) } }
-  for (let i = 0; i < 10; i++) { const p = place(-40, -28, 5); if (p) { const s = 1.4 + r() * 0.6; mangoTree(p[0], p[1], s, r, out); solids.push([p[0], p[1], 0.36 * s]) } }
+  const solids = [[hutX, hutZ, 1.75 * KUBO]]
+  // the far forest: river, falls, rocks, ferns, giants (reserves its own clearings first)
+  populateForest({ period: PERIOD, r, out, place, taken, solids })
+  // the barrio corner (side road toward the camera, house, store): keep it clear,
+  // then the trees on the road's right, as in the sketch. Near the main path they
+  // are palms and bananas (thin trunks, crowns above the frame), so they frame
+  // the shots instead of walling them off; the bulky mango trees stand further out.
+  for (let z = 4; z < SIDE_ROAD.to; z += 5) taken.push([SIDE_ROAD.x, z, 2.6])
+  for (const p of POLES) taken.push([POLE_X, p.z, 1.5])
+  // the abandoned jeep in the trees right of the road (jeep.js)
+  taken.push([JEEP.x, JEEP.z, 5])
+  solids.push(...JEEP.solids, ...barrioSolids(), ...YARD_SOLIDS)
+  // the lived-in yard and its stilt house (yard.js): kept clear of trees
+  taken.push([YARD.x, YARD.z, 8.5], [HOUSE2.x, HOUSE2.z, 5])
+  // acacias: a few big rain trees spreading over the road's edges
+  for (let i = 0; i < 6; i++) {
+    const left = i % 2 === 0
+    const p = left ? place(18, 108, 12, 1, SIDE_ROAD.x - 7) : place(20, 108, 12, SIDE_ROAD.x + 7, PERIOD)
+    if (p) {
+      const { trunkR } = acaciaTree(p[0], p[1], TREE * (0.95 + r() * 0.35), r, out)
+      solids.push([p[0], p[1], trunkR])
+    }
+  }
+  // papayas round the houses and along the road
+  for (let i = 0; i < 14; i++) {
+    const left = i < 9
+    const p = left ? place(50, 104, 2.6, 2, SIDE_ROAD.x - 2.6) : place(10, 100, 3, SIDE_ROAD.x + 2.6, SIDE_ROAD.x + 9)
+    if (p) {
+      papayaTree(p[0], p[1], TREE * (0.75 + r() * 0.25), r, out)
+      solids.push([p[0], p[1], 0.25 * TREE])
+    }
+  }
+  // rocks: big ones along the roadsides and in the trees, small ones scattered
+  for (let i = 0; i < 12; i++) {
+    const left = i % 2 === 0
+    const p = left ? place(8, 110, 5, 1, SIDE_ROAD.x - 2.4) : place(8, 110, 5, SIDE_ROAD.x + 2.4, PERIOD)
+    if (!p) continue
+    const size = 0.9 + r() * 1.4
+    boulder(p[0], p[1], size, r, out, { moss: 0.5 + r() * 0.4, flat: 0.55 + r() * 0.25 })
+    solids.push([p[0], p[1], size * 0.85])
+  }
+  for (let i = 0; i < 60; i++) {
+    const x = 1 + r() * (PERIOD - 2)
+    const z = 3 + r() * 108
+    if (Math.abs(x - SIDE_ROAD.x) < SIDE_ROAD.width * 0.6) continue
+    if (taken.some(([tx, tz, tg]) => Math.hypot(tx - x, tz - z) < Math.min(tg, 2.5))) continue
+    boulder(x, z, 0.15 + r() * 0.35, r, out, { moss: r() * 0.6, flat: 0.6, detail: 2, sink: 0.4 })
+  }
+  for (const b of [STORE, HOUSE]) taken.push([b.x + 1, b.z, (b.w * b.k) / 2 + 2])
+  const RX = SIDE_ROAD.x + SIDE_ROAD.width / 2 + 1.0
+  for (let i = 0; i < 8; i++) { const p = place(3, 12, 3.2, RX + 0.5, PERIOD - 1); if (p) { bananaPlant(p[0], p[1], r, out, TREE * 1.1); solids.push([p[0], p[1], 0.22 * TREE]) } }
+  for (let i = 0; i < 36; i++) { const p = place(4, 110, 4.4, RX + 1, PERIOD - 0.5); if (p) { coconutPalm(p[0], p[1], (5.5 + r() * 2.5) * TREE, 0.5 + r() * 1.6, r, out); solids.push([p[0], p[1], 0.32 * TREE]) } }
+  for (let i = 0; i < 22; i++) { const p = place(16, 112, 7, RX + 2, PERIOD); if (p) { const s = (1 + r() * 0.4) * TREE; mangoTree(p[0], p[1], s, r, out); solids.push([p[0], p[1], 0.36 * s]) } }
+  const LX = SIDE_ROAD.x - SIDE_ROAD.width / 2 - 1.0
+  for (let i = 0; i < 26; i++) { const p = place(13, 110, 4.6, 2, LX - 0.5); if (p) { coconutPalm(p[0], p[1], (5.5 + r() * 2.5) * TREE, 0.5 + r() * 1.6, r, out); solids.push([p[0], p[1], 0.32 * TREE]) } }
+  for (let i = 0; i < 18; i++) { const p = place(13, 108, 3.6, 2, LX); if (p) { bananaPlant(p[0], p[1], r, out, TREE * 1.1); solids.push([p[0], p[1], 0.22 * TREE]) } }
+  { const fb = new Builder(); for (let i = 0; i < 44; i++) fern(RX + r() * (PERIOD - RX), 2.4 + r() * 100, (0.6 + r() * 0.5) * 1.4, r, out, fb); out.frond.push(prep(fb.geometry())) }
+  for (let i = 0; i < 9; i++) { const p = place(-10, -6.5, 3.4); if (p) { bananaPlant(p[0], p[1], r, out, TREE * 1.1); solids.push([p[0], p[1], 0.22 * TREE]) } }
+  for (let i = 0; i < 12; i++) { const p = place(-14, -7.5, 4.4); if (p) { coconutPalm(p[0], p[1], (5 + r() * 2.5) * TREE, 0.6 + r() * 1.6, r, out); solids.push([p[0], p[1], 0.32 * TREE]) } }
+  for (let i = 0; i < 5; i++) { const p = place(-17, -10, 4.8); if (p) { bambooClump(p[0], p[1], r, out, TREE); solids.push([p[0], p[1], 0.65 * TREE]) } }
+  for (let i = 0; i < 8; i++) { const p = place(-27, -14, 6.5); if (p) { const s = (1 + r() * 0.5) * TREE; mangoTree(p[0], p[1], s, r, out); solids.push([p[0], p[1], 0.36 * s]) } }
+  for (let i = 0; i < 14; i++) { const p = place(-36, -20, 4.8); if (p) { coconutPalm(p[0], p[1], (6 + r() * 3) * TREE, 0.4 + r() * 1.8, r, out, 0.75); solids.push([p[0], p[1], 0.32 * TREE]) } }
+  for (let i = 0; i < 10; i++) { const p = place(-42, -28, 7); if (p) { const s = (1.4 + r() * 0.6) * TREE; mangoTree(p[0], p[1], s, r, out); solids.push([p[0], p[1], 0.36 * s]) } }
 
   const tile = new THREE.Group()
   for (const [k, list] of Object.entries(out)) {
@@ -892,14 +1002,20 @@ export function createFilipinoNight() {
     m.receiveShadow = true
     tile.add(m)
   }
-  tile.add(bahayKubo(hutX, hutZ, 0.25, mats))
+  const kubo = bahayKubo(hutX, hutZ, 0.25, mats)
+  kubo.scale.setScalar(KUBO)
+  tile.add(kubo)
+  const water = createWater(PERIOD, D)
+  tile.add(water.group)
 
   // fireflies: little glowing points drifting around the plants
-  const N = 90
+  const N = 130
   const fpos = new Float32Array(N * 3)
   const phase = new Float32Array(N)
   for (let i = 0; i < N; i++) {
-    fpos.set([r() * PERIOD, 0.4 + r() * 2.6, -6 - r() * 12], i * 3)
+    const fx = r() * PERIOD
+    const overWater = i % 3 === 0 // a third of them dance over the river
+    fpos.set([fx, 0.4 + r() * 2.6, overWater ? riverZ(fx, PERIOD) + (r() - 0.5) * 5 : -6 - r() * 12], i * 3)
     phase[i] = r() * 100
   }
   const fgeo = D(new THREE.BufferGeometry())
@@ -910,6 +1026,9 @@ export function createFilipinoNight() {
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false,
   }))
   const time = { value: 0 }
+  const barrio = createBarrio(time, D)
+  tile.add(barrio.group)
+  tile.add(abandonedJeep(D))
   fmat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = time
     sh.vertexShader = 'attribute float phase;\nuniform float uTime;\nvarying float vBlink;\n' + sh.vertexShader.replace(
@@ -942,6 +1061,17 @@ export function createFilipinoNight() {
   halo.scale.setScalar(20)
   halo.position.set(9, 12, -48.5)
   sky.add(halo)
+  // the low afternoon sun (golden hour), to the right where the key light comes from
+  const sunMat = D(new THREE.MeshBasicMaterial({ color: '#fff0c8', fog: false }))
+  const sun = new THREE.Mesh(D(new THREE.CircleGeometry(2.2, 48)), sunMat)
+  sun.position.set(28, 6.5, -50)
+  sky.add(sun)
+  const sunHalo = new THREE.Sprite(D(new THREE.SpriteMaterial({
+    map: D(glowTexture('rgba(255,210,140,1)')), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.8, fog: false,
+  })))
+  sunHalo.scale.setScalar(26)
+  sunHalo.position.set(28, 6.5, -50.5)
+  sky.add(sunHalo)
 
   // distant mountains, dark against the moonlit sky (slow parallax)
   const hills = new THREE.Group()
@@ -961,30 +1091,81 @@ export function createFilipinoNight() {
     mesh.position.set(0, 0, z)
     hills.add(mesh)
   }
+  // a nearer ridge of rainforest, its canopy line bumpy with crowns
+  hills.add(canopyRidge(-46, 3.5, '#111d30', 5, D))
+  // the hills' colours by time of day: far range, near range, forest ridge
+  const HILLS = {
+    night: ['#1a2744', '#16233a', '#111d30'],
+    day: ['#9db4cc', '#86a3b4', '#5d7d5e'],
+    golden: ['#c08a8a', '#a07078', '#5e4550'],
+  }
 
-  const ground = createNightGround()
+  const ground = createNightGround({
+    keepGLSL: riverKeepGLSL(PERIOD).replace('keepExtra', 'keepRiver') + barrioKeepGLSL(PERIOD) +
+      '\nfloat keepExtra(vec2 w, vec2 tr) { return min(keepRiver(w, tr), keepBarrio(w, tr)); }',
+  })
 
   const group = new THREE.Group()
   group.name = 'filipino-night'
   group.add(scroll, sky, hills, ground.group)
 
   // Hut window light reaching the nearby plants
-  const lamp = new THREE.PointLight('#ffa860', 6, 9, 1.6)
+  const lamp = new THREE.PointLight('#ffa860', 6, 14, 1.6)
   lamp.position.set(0, 2.2, 1.6)
   // follows the middle copy's hut
   tile.children.find((c) => c.isGroup)?.add(lamp)
+  // the sari-sari store's bulb lights the road in front of it (middle copy only)
+  const storeLamp = new THREE.PointLight('#ffe2b0', 14, 16, 1.4)
+  storeLamp.position.copy(barrio.store.userData.lampAt)
+  barrio.store.add(storeLamp)
+  // the store's tube light spilling out of the window onto the apron
+  const shopLight = new THREE.PointLight('#e8f2ff', 5, 12, 1.6)
+  shopLight.position.copy(barrio.store.userData.shopAt)
+  barrio.store.add(shopLight)
+  // and the carinderia's kitchen light spilling out of its serving window
+  const kitchenLight = new THREE.PointLight('#ffc070', 5, 12, 1.6)
+  kitchenLight.position.copy(barrio.store.userData.kitchenAt)
+  barrio.store.add(kitchenLight)
+  barrio.addLights() // the street lights' own lights (middle copy only)
 
-  return {
+  let darkness = 1
+  // day | golden | night: the sun or moon, hill haze, which lights are on, the water
+  function setTimeOfDay(tod) {
+    const night = tod === 'night'
+    moon.visible = halo.visible = night
+    sun.visible = sunHalo.visible = tod === 'golden'
+    hills.children.forEach((m, i) => {
+      m.userData.base = new THREE.Color((HILLS[tod] || HILLS.night)[i])
+    })
+    fmat.visible = night // fireflies only come out at night
+    const glow = { day: 0, golden: 0.4, night: 1 }[tod] ?? 1
+    mats.window.color.set({ day: '#3a2a1c', golden: '#d0905a', night: '#ffb766' }[tod] || '#ffb766')
+    mats.windowGlow.opacity = 0.55 * glow
+    mats.parolGlow.opacity = glow
+    lamp.intensity = 6 * glow
+    storeLamp.intensity = 14 * glow
+    shopLight.intensity = 5 * glow
+    kitchenLight.intensity = 5 * glow
+    water.setTimeOfDay(tod)
+    barrio.setTimeOfDay(tod)
+    api.setDarkness(darkness)
+  }
+  const api = {
     group,
+    setTimeOfDay,
     // Where the character is in tile coordinates: x = (travel.x + PERIOD / 2) mod PERIOD,
     // z = travel.z (the middle tile sits at -PERIOD / 2 and scrolls by -travel).
-    obstacles: { period: PERIOD, offsetX: PERIOD / 2, list: solids },
+    obstacles: { period: PERIOD, offsetX: PERIOD / 2, list: solids, boxes: barrioBoxes() },
     moonDirection: new THREE.Vector3(9, 12, -48).normalize(),
     // 1 = full moonlight, toward 0 = the moon behind thick cloud. Hut lights,
     // the parol and fireflies are their own light and stay bright.
     setDarkness(k) {
+      darkness = k
       moonMat.color.setScalar(0.25 + 0.75 * k)
+      sunMat.color.set('#fff0c8').multiplyScalar(0.4 + 0.6 * k)
+      sunHalo.material.opacity = 0.8 * k
       halo.material.opacity = 0.5 * k
+      water.setDarkness(k)
       hills.children.forEach((m) => {
         m.userData.base ??= m.material.color.clone()
         m.material.color.copy(m.userData.base).multiplyScalar(0.3 + 0.7 * k)
@@ -1001,6 +1182,8 @@ export function createFilipinoNight() {
       scroll.position.z = -z
       hills.position.x = -travel.x * 0.04
       time.value = t
+      water.update(t)
+      barrio.update(t)
       ground.update({ x: travel.x, z }, t)
     },
     dispose() {
@@ -1008,4 +1191,5 @@ export function createFilipinoNight() {
       for (const d of disposables) d.dispose?.()
     },
   }
+  return api
 }

@@ -191,7 +191,7 @@ function why(v) {
   if (v.deadEnd < EDGE_FAR) return 'showed his back, facing a dead end or the end of the map'
   if (v.away > 70) return 'showed his ear or the back of his head instead of his face'
   if (v.hidden > 0.25) return `had something in front of him (${Math.round(v.hidden * 100)} % hidden)`
-  if (v.empty > 0.2) return 'looked past the edge of the map'
+  if (v.empty > 0 || v.horizon > 0) return 'could see the edge of the map'
   if (v.sky > 0.75) return 'showed only sky'
   if (v.shut > 0.85) return 'looked straight into a wall'
   return 'faced a blank wall'
@@ -289,7 +289,7 @@ export async function planShots(stage, input, { onProgress, review, nameOf = (id
   for (let i = marked.length - 1; i >= 0; i--) {
     const s = marked[i]
     if (s.wall !== 'turn away first' || marked[i - 1]?.turnAway) continue
-    const { talk, narration, eyes, wall, card, kind, text, cut, ...rest } = s
+    const { talk, narration, eyes, wall, card, kind, text, cut, blend, ...rest } = s
     marked.splice(i, 0, { ...rest, action: 'idle', talk: false, narration: { tl: '', en: '' }, seconds: 1.5, camera: s.camera === 'pov' ? 'full' : s.camera, move: 'none', turnAway: true })
   }
 

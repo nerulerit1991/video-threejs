@@ -46,6 +46,11 @@ export function totalSeconds(shots) {
   return shots.reduce((sum, s) => sum + Math.max(0.1, Number(s.seconds) || 0), 0)
 }
 
+// Shots change with a hard cut. A shot glides in from the last one (camera,
+// light and grade blend over BLEND seconds) only when it asks to (blend: true),
+// and never after a text card or a jump to another place: nothing to blend from.
+export const blendsIn = (shots, i) => i > 0 && shots[i].blend === true && !shots[i].jump && !shots[i - 1].card
+
 // Find the shot at time t and how far we are into its blend.
 export function locate(shots, t) {
   let start = 0
@@ -54,9 +59,8 @@ export function locate(shots, t) {
     if (t < start + len || i === shots.length - 1) {
       const local = t - start
       const prev = i > 0 ? shots[i - 1] : shots[i]
-      // a cut starts the shot at once, with no blend from the last one
-      // (after a text card the picture comes back as a cut too: nothing to blend from)
-      const w = i > 0 && !shots[i].cut && !shots[i].jump && !shots[i - 1].card ? smooth(clamp01(local / BLEND)) : 1
+      // a cut (the usual) starts the shot at once; a blend glides in from the last one
+      const w = blendsIn(shots, i) ? smooth(clamp01(local / BLEND)) : 1
       return { index: i, shot: shots[i], prev, local, w, start }
     }
     start += len
@@ -111,11 +115,31 @@ function boxesNear(o, px, pz) {
 // character was already off-centre to), so it keeps going and passes the
 // trunk instead of stopping. Only when boxed in (both ways blocked) does it stop.
 const WALL_STOP_COS = 0.8 // within ~37° of head-on
-function solidAt(x, z, ox, oz) {
+// from: [x, z] where the step starts. Given, the band along the edge of the map
+// (o.edgeMargin wide) is solid too, but only for a step that goes nearer the
+// edge: someone already in the band can always walk back out of it.
+function solidAt(x, z, ox, oz, from) {
   const o = OBSTACLES
   const P = o.period
-  const px = P ? (((x + ox + o.offsetX) % P) + P) % P : x + ox + o.offsetX
+  const wrap = (wx) => (P ? ((wx % P) + P) % P : wx)
+  const px = wrap(x + ox + o.offsetX)
   const pz = z + oz
+  if (from && o.edgeDist) {
+    const d = o.edgeDist(px, pz)
+    if (d < o.edgeMargin && d < o.edgeDist(wrap(from[0] + ox + o.offsetX), from[1] + oz)) {
+      // out of the band: toward where the ground goes on furthest
+      let nx = 0
+      let nz = 0
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI) / 4
+        const e = Math.min(o.edgeMargin + 2, o.edgeDist(px + Math.sin(a) * 2, pz + Math.cos(a) * 2))
+        nx += Math.sin(a) * e
+        nz += Math.cos(a) * e
+      }
+      const n = Math.hypot(nx, nz) || 1
+      return { dx: (nx / n) * 1e-3, dz: (nz / n) * 1e-3, d: 1e-3, R: 1e-3, wall: true, edge: true }
+    }
+  }
   // off the model's ground (a gap, the sea, past the edge): solid, pushed back toward the ground
   if (o.walkable && !o.walkable(px, pz)) {
     let nx = 0
@@ -160,7 +184,8 @@ function solidAt(x, z, ox, oz) {
 }
 function step(x0, z0, x1, z1, ox, oz) {
   if (!OBSTACLES) return [x1, z1]
-  const hit = solidAt(x1, z1, ox, oz)
+  const from = [x0, z0]
+  const hit = solidAt(x1, z1, ox, oz, from)
   if (!hit) return [x1, z1]
   const mx = x1 - x0
   const mz = z1 - z0
@@ -181,11 +206,11 @@ function step(x0, z0, x1, z1, ox, oz) {
     // a full step along the edge, then back out to just touching it
     const ex = x0 + ax * len
     const ez = z0 + az * len
-    const h = solidAt(ex, ez, ox, oz)
-    const k = h ? (h.R - h.d) / h.d + 1e-4 : 0
+    const h = solidAt(ex, ez, ox, oz, from)
+    const k = h && !h.edge ? (h.R - h.d) / h.d + 1e-4 : 0
     const px = ex + (h ? h.dx * k : 0)
     const pz = ez + (h ? h.dz * k : 0)
-    if (!solidAt(px, pz, ox, oz)) return [px, pz]
+    if (!solidAt(px, pz, ox, oz, from)) return [px, pz]
   }
   return [x0, z0] // boxed in
 }
@@ -246,7 +271,7 @@ const SIMS = new Map()
 function simKey(shots) {
   const o = OBSTACLES
   return JSON.stringify([
-    shots.map((s) => [s.action, s.seconds, s.facing, s.camera, s.start, s.cut, s.card, s.turn, s.jump]),
+    shots.map((s) => [s.action, s.seconds, s.facing, s.camera, s.start, s.blend, s.card, s.turn, s.jump]),
     o ? [o.list?.length, o.boxes?.length, o.period] : null,
   ])
 }
@@ -281,7 +306,7 @@ function simulate(shots, n) {
           S.ox += shots[j].start?.[0] || 0
           S.oz += shots[j].start?.[1] || 0
         }
-      if (shot.cut || (i > 0 && shots[i - 1].card)) h = want
+      if (!blendsIn(shots, i)) h = want
       // a new place: the story moves to another spot on the map (planShots sets it)
       for (let j = S.shot + 1; j <= i; j++)
         if (Array.isArray(shots[j].jump) && j > 0) {
@@ -298,10 +323,10 @@ function simulate(shots, n) {
     const u = tm - start
     const prev = i > 0 ? shots[i - 1] : shot
     const prevV = speedOf(prev.action, S.lens[Math.max(0, i - 1)], S.lens[Math.max(0, i - 1)])
-    const d = lerp(shot.cut ? speedOf(shot.action, u, len) : prevV, speedOf(shot.action, u, len), Math.min(1, u / BLEND)) * SIM_DT
+    const d = lerp(!blendsIn(shots, i) ? speedOf(shot.action, u, len) : prevV, speedOf(shot.action, u, len), Math.min(1, u / BLEND)) * SIM_DT
     let target = want
     if (d > 0 && OBSTACLES) {
-      const at = (a) => solidAt(x + Math.sin(a) * PROBE, z + Math.cos(a) * PROBE, S.ox, S.oz)
+      const at = (a) => solidAt(x + Math.sin(a) * PROBE, z + Math.cos(a) * PROBE, S.ox, S.oz, [x, z])
       const open = (a) => !at(a)
       const ahead = at(want)
       if (!ahead) S.side = 0
@@ -383,7 +408,9 @@ export function travelAt(shots, t) {
   return {
     x: lerp(S.X[n], S.X[n + 1], w),
     z: lerp(S.Z[n], S.Z[n + 1], w),
-    heading: S.H[n] + angleTo(S.H[n], S.H[n + 1]) * w,
+    // a cut snaps the body round in one step: show the new heading from the
+    // cut's first frame, never a frame turned halfway (or the last shot's way)
+    heading: Math.abs(angleTo(S.H[n], S.H[n + 1])) > TURN_RATE * SIM_DT * 1.5 ? S.H[n + 1] : S.H[n] + angleTo(S.H[n], S.H[n + 1]) * w,
   }
 }
 
@@ -989,3 +1016,7 @@ export function shotsFor(shots, id, cast) {
     return { ...s, action: MOVES.has(s.action) ? s.action : 'idle', expression: s.otherFace || 'neutral', talk: false }
   })
 }
+
+// For explore mode (the stage drives the character from the keyboard): the
+// pose of an action at a time, the face (blinks), and one collision-checked step.
+export { poseFor, face as faceFor, step as stepAround }

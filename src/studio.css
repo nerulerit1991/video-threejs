@@ -267,6 +267,18 @@
   gap: 4px;
 }
 
+.direct-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 8px;
+}
+
+.direct-row small {
+  font-size: 11px;
+  color: #a79fb8;
+}
+
 .shot-group {
   margin-top: 8px;
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1183,4 +1195,49 @@ progress {
   margin-top: 8px;
   font-size: 12px;
   opacity: 0.85;
+}
+
+/* explore mode: the picture takes the keys; a small hint bar along the top */
+.explore {
+  position: absolute;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.explore:active {
+  cursor: grabbing;
+}
+.explore-hint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 999px;
+  background: rgba(10, 10, 16, 0.62);
+  color: #f1eefa;
+  font-size: 12.5px;
+  white-space: nowrap;
+  max-width: calc(100% - 20px);
+  backdrop-filter: blur(8px);
+}
+.explore-hint span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+}
+.explore-hint button {
+  flex: none;
+}
+.explore-hint button {
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: #f0a35e;
+  color: #1a1410;
+  font-weight: 600;
+  cursor: pointer;
 }

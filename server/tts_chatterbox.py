@@ -1,18 +1,30 @@
 """English narration with Chatterbox (Resemble AI, MIT licence), on this PC's GPU.
 
 Runs as a long-lived worker (the model loads once, about a minute): reads one
-JSON request per line on stdin, {"text", "voice", "speed", "mood", "pause",
+JSON request per line on stdin, {"text", "segments"?, "speed", "mood", "pause",
 "pitch", "out"}, writes a mono WAV with the silence before and after trimmed,
 and answers one JSON line on stdout: {"ok": true} or {"ok": false, "error": "..."}.
 
-The mood sets how much feeling goes into the line (Chatterbox's "exaggeration")
-and how steady its pace is ("cfg_weight": lower is quicker and freer). Chatterbox
-has no speed or pitch control: a requested speed-up is a time-stretch that keeps
-the pitch, and a character's pitch is a pitch shift. Every line carries
-Resemble's inaudible watermark, which marks the audio as AI-made.
+The voice: Chatterbox copies the voice of a short reference recording. Ours is
+assets/voices/narrator_ref.wav, a deep, steady male narrator made offline with
+Kokoro-82M (hexgrad, Apache-2.0, from Hugging Face; voice "am_onyx"). Without it
+Chatterbox uses its own built-in voice, which is lighter and more sing-song.
+Set NARRATOR_REF to use another recording (one you have the rights to).
+
+A line is said either whole (one mood) or as directed segments from the
+narration director ({"text", "emotion", "speed", "pause_before_ms",
+"pause_after_ms"}): each segment its own delivery, joined with exact silences.
+
+The emotion sets how much feeling goes into a segment (Chatterbox's
+"exaggeration") and its pace ("cfg_weight": LOWER is slower and more
+deliberate, the way a narrator reads). Chatterbox has no speed or pitch
+control: speed is a time-stretch that keeps the pitch, and a character's pitch
+is a pitch shift. Every line carries Resemble's inaudible watermark, which
+marks the audio as AI-made.
 """
 import json
 import math
+import os
 import sys
 import warnings
 
@@ -21,20 +33,29 @@ warnings.filterwarnings("ignore")
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 
-# mood -> (exaggeration, cfg_weight)
+HERE = os.path.dirname(os.path.abspath(__file__))
+REF = os.environ.get("NARRATOR_REF") or os.path.join(HERE, "..", "assets", "voices", "narrator_ref.wav")
+
+# emotion -> (exaggeration, cfg_weight). Kept low: controlled, never theatrical.
 MOODS = {
-    "story": (0.25, 0.75),
-    "warm": (0.25, 0.75),
-    "calm": (0.2, 0.8),
-    "happy": (0.45, 0.55),
-    "excited": (0.6, 0.45),
-    "sad": (0.35, 0.65),
-    "scary": (0.5, 0.5),
-    "mysterious": (0.4, 0.55),
-    "tense": (0.5, 0.5),
-    "urgent": (0.65, 0.4),
-    "whisper": (0.2, 0.7),
-    "angry": (0.7, 0.4),
+    "story": (0.35, 0.3),
+    "warm": (0.35, 0.3),
+    "peaceful": (0.3, 0.3),
+    "calm": (0.3, 0.3),
+    "happy": (0.45, 0.35),
+    "excited": (0.55, 0.4),
+    "sad": (0.4, 0.28),
+    "emotional": (0.42, 0.28),
+    "scary": (0.45, 0.28),
+    "mysterious": (0.4, 0.25),
+    "suspense": (0.45, 0.25),
+    "tense": (0.48, 0.28),
+    "reveal": (0.45, 0.25),
+    "cliffhanger": (0.42, 0.22),
+    "urgent": (0.6, 0.45),
+    "danger": (0.62, 0.45),
+    "whisper": (0.3, 0.3),
+    "angry": (0.65, 0.45),
 }
 
 model = None
@@ -47,30 +68,55 @@ def load():
         from chatterbox.tts import ChatterboxTTS
 
         model = ChatterboxTTS.from_pretrained(device="cuda" if torch.cuda.is_available() else "cpu")
+        if os.path.exists(REF):
+            model.prepare_conditionals(REF, exaggeration=0.35)  # the narrator's voice, once
     return model
 
 
-def speak(text, speed, mood, pitch, out):
-    m = load()
+def trim(audio, rate, lead=0.02, tail=0.08):
+    loud = np.flatnonzero(np.abs(audio) > 0.01)
+    if not loud.size:
+        return audio
+    return audio[max(0, loud[0] - int(lead * rate)): loud[-1] + int(tail * rate)]
+
+
+def say(m, text, mood, speed):
+    """One piece of speech: generated, slowed or sped up (pitch kept), trimmed."""
     exaggeration, cfg = MOODS.get(mood, MOODS["story"])
     wav = m.generate(text, exaggeration=exaggeration, cfg_weight=cfg)
     audio = wav.squeeze(0).detach().cpu().numpy().astype(np.float32)
-    rate = m.sr
     if audio.size == 0:
         raise RuntimeError("the voice produced no audio")
-    import librosa
-
-    speed = min(speed, 1.05)  # a faster Chatterbox sounds rushed
+    speed = max(0.75, min(1.1, speed))  # faster than 1.1 sounds rushed, slower than 0.75 drags
     if abs(speed - 1) > 0.01:
+        import librosa
+
         audio = librosa.effects.time_stretch(audio, rate=speed)
+    return trim(audio, m.sr)
+
+
+def speak(text, segments, speed, mood, pitch, out):
+    m = load()
+    rate = m.sr
+    silence = lambda ms: np.zeros(int(max(0, min(3000, ms)) / 1000 * rate), dtype=np.float32)  # noqa: E731
+    if segments:
+        parts = []
+        for k, seg in enumerate(segments):
+            if k and seg.get("pause_before_ms"):
+                parts.append(silence(seg["pause_before_ms"]))
+            parts.append(say(m, seg["text"], seg.get("emotion", mood), float(seg.get("speed", 1)) * speed))
+            if k < len(segments) - 1 and seg.get("pause_after_ms"):
+                parts.append(silence(seg["pause_after_ms"]))
+        audio = np.concatenate(parts)
+    else:
+        audio = say(m, text, mood, speed)
     if pitch:
+        import librosa
+
         # a character's pitch is given in Hz on a ~200 Hz voice: as semitones
         steps = 12 * math.log2(max(40, 200 + pitch) / 200)
         audio = librosa.effects.pitch_shift(audio, sr=rate, n_steps=steps)
-    loud = np.flatnonzero(np.abs(audio) > 0.01)
-    if loud.size:
-        audio = audio[max(0, loud[0] - int(0.02 * rate)): loud[-1] + int(0.1 * rate)]
-    sf.write(out, audio, rate, subtype="PCM_16")
+    sf.write(out, trim(audio, rate), rate, subtype="PCM_16")
 
 
 def main():
@@ -87,8 +133,10 @@ def main():
             continue
         try:
             job = json.loads(line)
+            segments = [s for s in (job.get("segments") or []) if str(s.get("text", "")).strip()]
             speak(
                 str(job["text"]),
+                segments,
                 float(job.get("speed") or 1),
                 str(job.get("mood") or "story"),
                 float(job.get("pitch") or 0),

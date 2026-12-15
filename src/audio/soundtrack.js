@@ -1,8 +1,9 @@
 // The video's soundtrack, mixed in the browser with an OfflineAudioContext:
 // narrator lines + footsteps + (at night) a Filipino barrio night: crickets,
-// kuliglig (cicadas), palaka (frogs), a kuwago (owl), a tuko (gecko) and a
-// breeze in the leaves. Every sound is synthesised here (no sample files,
-// so nothing to license). The same mix plays in the preview and goes into the MP4.
+// kuliglig (cicadas), palaka (frogs), a kuwago (owl), a tuko (gecko), a
+// breeze in the leaves, and the river and waterfall behind the barrio. The
+// night creatures are synthesised here; the water is a recording (WATER_FILE in
+// sound/sfx/). The same mix plays in the preview and goes into the MP4.
 import { SPEED, STRIDE, evaluate, slowing } from '../chibi/animate.js'
 
 export const RATE = 48000
@@ -259,6 +260,42 @@ function rustle(ctx, out, noise, t, r, dur = 0.7, pan = 0.5) {
   chain(noiseSrc(ctx, noise, t, dur, r), filter(ctx, 'bandpass', 2600, 0.7), g, panner(ctx, pan), out)
 }
 
+// The river and the waterfall behind the barrio: a recording, heard from a
+// way off (softened top, a little to the right where the falls are in the
+// opening shot), looped with a crossfade if the video is longer than the clip.
+export const WATER_FILE = 'tramp963-waterfall-sounds-259625.mp3'
+const WATER_GAIN = 0.16
+const WATER_FADE = 1.5
+function waterBed(ctx, out, buffer, t0, t1, r) {
+  const bus = ctx.createGain()
+  bus.gain.setValueAtTime(0, t0)
+  bus.gain.linearRampToValueAtTime(WATER_GAIN, t0 + Math.min(WATER_FADE, (t1 - t0) / 3))
+  bus.gain.setValueAtTime(WATER_GAIN, Math.max(t0, t1 - Math.min(WATER_FADE, (t1 - t0) / 3)))
+  bus.gain.linearRampToValueAtTime(0, t1)
+  chain(bus, filter(ctx, 'lowpass', 4200, 0.6), filter(ctx, 'highpass', 70), panner(ctx, 0.2), out)
+  // skip the clip's own fade in and out; overlap the pieces by XF seconds
+  const lead = Math.min(1, buffer.duration * 0.05)
+  const usable = buffer.duration - lead * 2
+  const XF = Math.min(2, usable / 4)
+  let t = t0
+  let from = lead + r() * Math.max(0, usable - (t1 - t0) - 0.1) // a different stretch of the river each time
+  while (t < t1) {
+    const len = Math.min(usable - (from - lead), t1 - t + XF)
+    const g = ctx.createGain()
+    const fi = t > t0 ? XF : 0.001
+    g.gain.setValueAtTime(0, t)
+    g.gain.linearRampToValueAtTime(1, t + fi)
+    g.gain.setValueAtTime(1, Math.max(t + fi, t + len - XF))
+    g.gain.linearRampToValueAtTime(0, t + len)
+    const src = ctx.createBufferSource()
+    src.buffer = buffer
+    chain(src, g, bus)
+    src.start(t, from, len)
+    t += len - XF
+    from = lead
+  }
+}
+
 // Timing -------------------------------------------------------------------
 export function shotStarts(shots) {
   const starts = []
@@ -320,9 +357,11 @@ export function footstepTimes(shots) {
  * @param shots    the shot list
  * @param lines    [{ t, buffer: AudioBuffer }] narrator lines
  * @param opts     { night: bool, effects: bool, music: AudioBuffer | null,
- *                   steps: [AudioBuffer] single recorded footsteps for the floor (else synthesised) }
+ *                   steps: [AudioBuffer] single recorded footsteps for the floor (else synthesised),
+ *                   water: AudioBuffer | null the river and falls (WATER_FILE),
+ *                   daytime: bool the barrio by day or late afternoon: cicadas and breeze, no night creatures }
  */
-export async function buildSoundtrack(shots, lines, { night = true, effects = true, music = null, steps = null, scriptFx = null } = {}) {
+export async function buildSoundtrack(shots, lines, { night = true, effects = true, music = null, steps = null, scriptFx = null, water = null, daytime = false } = {}) {
   const { starts, total } = shotStarts(shots)
   const ctx = new OfflineAudioContext(2, Math.ceil((total + 0.05) * RATE), RATE)
   const r = rng(2024)
@@ -393,7 +432,12 @@ export async function buildSoundtrack(shots, lines, { night = true, effects = tr
       owl(ctx, amb, Math.min(total - 2, 1.6), -0.6)
       if (total > 9) owl(ctx, amb, total * 0.52, 0.5)
       if (total > 6) tuko(ctx, amb, noise, Math.max(1, total * 0.74), r, Math.max(2, Math.min(5, Math.floor((total * 0.26 - 1.2) / 0.95))))
+    } else if (daytime) {
+      // a warm afternoon in the barrio: cicadas in the trees and a breeze
+      kuliglig(ctx, amb, noise, 0, total, r)
+      breeze(ctx, amb, noise, 0, total, r)
     }
+    if (water) waterBed(ctx, amb, water, 0, total, r)
   }
 
   // the narrator, warm and close: a little body at 220 Hz, and the thin, brittle
@@ -722,4 +766,136 @@ export async function loadSteps(surface) {
     p.catch(() => stepCache.delete(file))
   }
   return stepCache.get(file)
+}
+
+// ---------- explore: live sound while the user walks the character round ----------
+// The place's ambience as a seamless loop (rendered once, then looped live), the
+// river on its own loop so it can swell near the water, and footsteps in time
+// with his legs.
+const LOOP_XF = 3 // seconds crossfaded at the seam
+
+function loopable(buf, seconds) {
+  const n = Math.round(seconds * RATE)
+  const xf = Math.round(LOOP_XF * RATE)
+  const out = new AudioBuffer({ length: n, numberOfChannels: buf.numberOfChannels, sampleRate: RATE })
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const a = buf.getChannelData(c)
+    const o = out.getChannelData(c)
+    o.set(a.subarray(0, n))
+    // the start fades in under the tail that runs past the loop's end: equal power
+    for (let i = 0; i < xf; i++) {
+      const w = i / xf
+      o[i] = a[i] * Math.sqrt(w) + a[n + i] * Math.sqrt(1 - w)
+    }
+  }
+  return out
+}
+
+export async function buildAmbience({ night = true, daytime = false, water = null, seconds = 40 } = {}) {
+  const len = seconds + LOOP_XF
+  const make = async (part) => {
+    const ctx = new OfflineAudioContext(2, Math.ceil(len * RATE), RATE)
+    const r = rng(2024)
+    const noise = noiseBuffer(ctx, 4, 7)
+    const amb = ctx.createGain()
+    amb.connect(ctx.destination)
+    if (part === 'water') waterBed(ctx, amb, water, 0, len, r)
+    else if (night) {
+      crickets(ctx, amb, 0, len, r)
+      kuliglig(ctx, amb, noise, 0, len, r)
+      breeze(ctx, amb, noise, 0, len, r)
+      frogs(ctx, amb, 0, len, r)
+      owl(ctx, amb, 6, -0.6)
+      owl(ctx, amb, 27, 0.5)
+      tuko(ctx, amb, noise, 17, r, 5)
+    } else if (daytime) {
+      kuliglig(ctx, amb, noise, 0, len, r)
+      breeze(ctx, amb, noise, 0, len, r)
+    }
+    return loopable(await ctx.startRendering(), seconds)
+  }
+  return { bed: night || daytime ? await make('bed') : null, water: water ? await make('water') : null }
+}
+
+export class ExploreSound {
+  // player: the LivePlayer, whose context and output (and mute) are shared
+  constructor(player) {
+    this.player = player
+    this.loops = []
+    this.waterGain = null
+    this.steps = null
+    this.phase = 0
+    this.last = -1
+    this.r = rng(77)
+    this.noise = null
+  }
+  start({ bed, water, steps }) {
+    this.stop()
+    const ctx = this.player.ensure()
+    this.noise ??= noiseBuffer(ctx, 4, 7)
+    const loop = (buf, gain) => {
+      const s = ctx.createBufferSource()
+      s.buffer = buf
+      s.loop = true
+      const g = ctx.createGain()
+      g.gain.value = 0
+      g.gain.setTargetAtTime(gain, ctx.currentTime, 0.6) // fade in
+      s.connect(g).connect(this.player.out)
+      s.start()
+      this.loops.push(s)
+      return g
+    }
+    if (bed) loop(bed, 1)
+    this.waterGain = water ? loop(water, 0) : null
+    this.steps = steps?.length ? steps : null
+    this.phase = 0.7
+  }
+  // every frame: is he moving / running, and how loud the river is where he stands (0..1+)
+  update(dt, { moving, running, water = 0 }) {
+    const ctx = this.player.ctx
+    if (!ctx || !this.loops.length) return
+    this.waterGain?.gain.setTargetAtTime(water, ctx.currentTime, 0.4)
+    if (!moving) {
+      this.phase = 0.7 // the first footfall comes soon after he sets off
+      return
+    }
+    this.phase += dt * (STRIDE[running ? 'run' : 'walk'] || 2) * 2 // two footfalls a stride
+    if (this.phase < 1) return
+    this.phase -= 1
+    this.footfall(running)
+  }
+  footfall(run) {
+    const ctx = this.player.ctx
+    const t = ctx.currentTime + 0.01
+    const pan = (this.last = (this.last + 1) % 2) ? -0.08 : 0.08
+    const gain = run ? 0.5 : 0.32
+    if (!this.steps) return footstep(ctx, this.player.out, this.noise, t, this.r, { gain, run, pan })
+    const buf = this.steps[Math.floor(this.r() * this.steps.length)]
+    const rate = (run ? 1.06 : 0.97) + this.r() * 0.08
+    const room = 0.5 / (STRIDE[run ? 'run' : 'walk'] || 2)
+    const dur = Math.min(buf.duration / rate, room * 0.95)
+    const src = ctx.createBufferSource()
+    src.buffer = buf
+    src.playbackRate.value = rate
+    const g = ctx.createGain()
+    const peak = gain * (run ? 1.5 : 1.3) * (0.85 + this.r() * 0.3)
+    g.gain.setValueAtTime(peak, t)
+    g.gain.setValueAtTime(peak, t + dur * 0.55)
+    g.gain.linearRampToValueAtTime(0, t + dur)
+    chain(src, g, panner(ctx, pan), this.player.out)
+    src.start(t)
+    src.stop(t + dur + 0.01)
+  }
+  stop() {
+    const ctx = this.player.ctx
+    for (const s of this.loops) {
+      try {
+        s.stop(ctx ? ctx.currentTime + 0.05 : 0)
+      } catch {
+        // already stopped
+      }
+    }
+    this.loops = []
+    this.waterGain = null
+  }
 }
