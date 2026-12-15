@@ -1241,3 +1241,35 @@ progress {
   font-weight: 600;
   cursor: pointer;
 }
+
+/* explore: who you move */
+.explore-hint .drive { display: flex; gap: 4px; opacity: 1; flex: none; }
+.explore-hint .drive button { background: rgba(255, 255, 255, 0.14); color: #f1eefa; font-weight: 500; }
+.explore-hint .drive button.on { background: #7fc4ff; color: #0e1620; font-weight: 700; }
+
+/* character cards: a 3D portrait of each, click to edit */
+.cast-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin: 4px 0 10px; }
+.panel button.cast-card, .cast-card { display: flex; height: auto; min-height: 0; flex-direction: column; align-items: center; gap: 2px; padding: 6px 6px 8px; border-radius: 10px;
+  border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.03); color: inherit; cursor: pointer; font: inherit; }
+.cast-card:hover { border-color: rgba(255,255,255,.4); }
+.cast-card.on { border-color: #f0a35e; background: rgba(240,163,94,.1); box-shadow: 0 0 0 1px #f0a35e inset; }
+.cast-card .pic { width: 100%; aspect-ratio: 220 / 300; border-radius: 7px; display: grid; place-items: center; overflow: hidden;
+  background: radial-gradient(ellipse at 50% 35%, rgba(255,255,255,.12), rgba(255,255,255,.02) 70%); }
+.cast-card .pic img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cast-card .pic.stale img { opacity: .55; filter: blur(1px); transition: opacity .2s; }
+.cast-card .pic em { font-style: normal; opacity: .6; font-size: 12px; }
+.cast-card.add { border-style: dashed; opacity: .8; }
+.cast-card.add .pic em { font-size: 34px; line-height: 1; }
+.cast-card b { font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cast-card small { opacity: .6; font-size: 11px; }
+.editing { font-size: 12px; opacity: .75; margin: 0 0 8px; }
+
+/* folding panels */
+.panel .fold > h2 { margin: 0; }
+.panel button.fold-head { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; width: 100%; cursor: pointer;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; padding: 2px 0; }
+.panel button.fold-head:focus-visible { outline: 2px solid #f0a35e; outline-offset: 3px; border-radius: 4px; }
+.fold-head i { width: 9px; height: 9px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); opacity: .7;
+  margin: 0 4px 4px 0; transition: transform .15s; }
+.fold:not(.open) .fold-head i { transform: rotate(-45deg); margin-bottom: 0; }
+.fold.open > .fold-body { margin-top: 10px; }

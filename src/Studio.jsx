@@ -2,7 +2,8 @@ import { Fragment as Group, useEffect, useRef, useState, useSyncExternalStore } 
 import { createStage, BACKDROPS } from './chibi/stage.js'
 import { SUN_CITY_CREDIT } from './chibi/modelCity.js'
 import { planShots } from './planShots.js'
-import { HAT_STYLES, HAT_LABELS, TOP_STYLES, TOP_LABELS, HAIR_CUT_LABELS, HAIR_COLORS, hairCutsFor, lookFor } from './chibi/presets.js'
+import { HAT_STYLES, HAT_LABELS, TOP_STYLES, TOP_LABELS, HAIR_CUT_LABELS, HAIR_COLORS, hairCutsFor, lookFor, FACE_SHAPES, FACE_SHAPE_LABELS } from './chibi/presets.js'
+import { portraitOf } from './chibi/portrait.js'
 import { ACTIONS, EYES, CAMERAS, CAMERA_MOVES, FACINGS, LIGHTS, GRADES, DEFAULT_GRADE, totalSeconds, whoOf } from './chibi/animate.js'
 import { EXPRESSIONS } from './chibi/face.js'
 import { buildSoundtrack, encodeWav, LivePlayer, shotStarts, musicTracks, loadMusic, loadSteps, WATER_FILE, buildAmbience, ExploreSound } from './audio/soundtrack.js'
@@ -48,7 +49,7 @@ const STORAGE_KEY = 'chibi-shots-v1'
 const EPISODE_KEY = 'chibi-episode-prompt'
 const LOOK_KEY = 'chibi-look-v11'
 
-const EDITABLE = ['hat', 'hatColor', 'topStyle', 'hairCut', 'glasses', 'skin', 'hair', 'eyes', 'top', 'bottom', 'shoes']
+const EDITABLE = ['hat', 'hatColor', 'topStyle', 'hairCut', 'glasses', 'faceShape', 'beard', 'mustache', 'skin', 'hair', 'eyes', 'top', 'bottom', 'shoes']
 
 // ---------- the cast ----------
 // Each character (a tab) keeps one name, he/she, look and voice, so they look
@@ -317,9 +318,16 @@ export default function Studio() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exploring, look.backdrop, exploreFx])
+  // who the keys move in Explore (everyone else waits where they stood)
+  const [driving, setDriving] = useState(null)
+  const drive = (id) => {
+    stageRef.current?.setExploreActor(id)
+    setDriving(stageRef.current?.exploreActor() ?? id)
+  }
   useEffect(() => {
     exploreRef.current = exploring
     stageRef.current?.setExplore(exploring)
+    setDriving(exploring ? stageRef.current?.exploreActor() ?? null : null)
     keysRef.current = {}
     if (!exploring) return
     setPlaying(false)
@@ -330,6 +338,16 @@ export default function Studio() {
       if (e.target.closest?.('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return
       const k = e.key.toLowerCase()
       if (down && k === 'escape') return setExploring(false)
+      if (down && (k === 'tab' || /^[1-4]$/.test(k))) {
+        // Tab: the next character; 1-4: that one
+        e.preventDefault()
+        const ids = lookRef.current.cast.map((m) => m.id)
+        if (ids.length < 2) return
+        const cur = ids.indexOf(stageRef.current?.exploreActor())
+        const next = k === 'tab' ? ids[(cur + (e.shiftKey ? ids.length - 1 : 1)) % ids.length] : ids[Number(k) - 1]
+        if (next) drive(next)
+        return
+      }
       if (down) playerRef.current?.ensure() // wake the sound if the browser held it
       keysRef.current.run = e.shiftKey
       const name = MAP[k]
@@ -646,6 +664,21 @@ export default function Studio() {
   const member = look.cast[castTab]
   const setMember = (patch) => setLook((l) => ({ ...l, cast: l.cast.map((m, k) => (k === castTab ? { ...m, ...patch } : m)) }))
   const setChar = (patch) => setMember({ character: { ...member.character, ...patch } })
+  // 3D portraits of the cast for the Characters panel (redrawn when a look changes)
+  const [portraits, setPortraits] = useState({})
+  const looksKey = JSON.stringify(look.cast.map((m) => [m.id, m.character]))
+  useEffect(() => {
+    let live = true
+    for (const m of look.cast) {
+      const key = JSON.stringify(m.character)
+      portraitOf(m.character).then((url) => {
+        if (live && url) setPortraits((p) => (p[m.id]?.key === key ? p : { ...p, [m.id]: { key, url } }))
+      })
+    }
+    return () => {
+      live = false
+    }
+  }, [looksKey]) // eslint-disable-line react-hooks/exhaustive-deps
   function setGender(gender) {
     // a new gender: its own face, hair list and voices; the colours they picked stay
     const keep = Object.fromEntries(['skin', 'eyes', 'hair'].map((k) => [k, member.character[k]]))
@@ -1115,6 +1148,7 @@ export default function Studio() {
             ref={exploreElRef}
             style={{ left: picBox.left, top: picBox.top, width: picBox.width, height: picBox.height }}
             onPointerDown={(e) => {
+              if (e.target.closest('button')) return // the bar's buttons are clicks, not drags
               e.currentTarget.setPointerCapture(e.pointerId)
               e.currentTarget.dataset.x = e.clientX
               e.currentTarget.dataset.y = e.clientY
@@ -1127,7 +1161,16 @@ export default function Studio() {
             }}
           >
             <div className="explore-hint">
-              <b>Exploring</b> <span>WASD / arrows walk · Shift run · drag, Q E, R F rotate · wheel, + − zoom</span>
+              <b>Exploring</b> <span>WASD / arrows walk · Shift run · drag, Q E, R F rotate · wheel, + − zoom{look.cast.length > 1 ? ' · Tab switch' : ''}</span>
+              {look.cast.length > 1 && (
+                <span className="drive" role="group" aria-label="Who you move">
+                  {look.cast.map((m, k) => (
+                    <button key={m.id} className={driving === m.id ? 'on' : ''} aria-pressed={driving === m.id} title={`Move ${nameOf(m)} (${k + 1})`} onClick={() => drive(m.id)}>
+                      {nameOf(m)}
+                    </button>
+                  ))}
+                </span>
+              )}
               <button onClick={() => setExploring(false)}>Done (Esc)</button>
             </div>
           </div>
@@ -1607,8 +1650,7 @@ export default function Studio() {
           </div>
         </section>
 
-        <section>
-          <h2>Narrator & sound</h2>
+        <Panel id="sound" title="Narrator & sound">
           <div className="shot-grid">
             <label className="select">
               <span>Language</span>
@@ -1691,23 +1733,30 @@ export default function Studio() {
             {soundState.state === 'warn' && soundState.message}
             {soundState.state === 'error' && `Sound failed: ${soundState.message}`}
           </small>
-        </section>
+        </Panel>
 
-        <section>
-          <h2>Characters</h2>
-          <div className="cast-tabs" role="tablist">
-            {look.cast.map((m, k) => (
-              <button key={m.id} role="tab" aria-selected={k === castTab} className={k === castTab ? 'cast-tab on' : 'cast-tab'} onClick={() => setTab(k)}>
-                <i style={{ '--c': m.character.top }} />
-                {nameOf(m)}
-              </button>
-            ))}
+        <Panel id="cast" title="Characters">
+          <div className="cast-cards" role="tablist">
+            {look.cast.map((m, k) => {
+              const pic = portraits[m.id]
+              const stale = pic && pic.key !== JSON.stringify(m.character)
+              return (
+                <button key={m.id} role="tab" aria-selected={k === castTab} className={k === castTab ? 'cast-card on' : 'cast-card'} onClick={() => setTab(k)} title={`Edit ${nameOf(m)}`}>
+                  <span className={stale ? 'pic stale' : 'pic'}>{pic ? <img src={pic.url} alt="" /> : <em>Drawing…</em>}</span>
+                  <b>{nameOf(m)}</b>
+                  <small>{m.gender === 'female' ? 'she' : 'he'}</small>
+                </button>
+              )
+            })}
             {look.cast.length < MAX_CAST && (
-              <button className="cast-tab add" onClick={addMember} title="Add a character">
-                + Add
+              <button className="cast-card add" onClick={addMember} title="Add a character">
+                <span className="pic"><em>+</em></span>
+                <b>Add character</b>
+                <small>{MAX_CAST - look.cast.length} more</small>
               </button>
             )}
           </div>
+          <div className="editing">Editing <b>{nameOf(member)}</b></div>
           <div className="name-row">
             <label className="line name-field">
               <span>Name</span>
@@ -1769,6 +1818,24 @@ export default function Studio() {
               </select>
             </label>
           </div>
+          <div className="shot-grid">
+            <label className="select">
+              <span>Face shape</span>
+              <select value={member.character.faceShape || 'default'} onChange={(e) => setChar({ faceShape: e.target.value })}>
+                {FACE_SHAPES.map((c) => (
+                  <option key={c} value={c}>{FACE_SHAPE_LABELS[c]}</option>
+                ))}
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={!!member.character.beard} onChange={(e) => setChar({ beard: e.target.checked })} />
+              Beard
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={!!member.character.mustache} onChange={(e) => setChar({ mustache: e.target.checked })} />
+              Mustache
+            </label>
+          </div>
           <div className="hair-colors">
             <span>Hair color</span>
             {Object.entries(HAIR_COLORS).map(([name, c]) => (
@@ -1802,10 +1869,9 @@ export default function Studio() {
               Remove {nameOf(member)}
             </button>
           )}
-        </section>
+        </Panel>
 
-        <section>
-          <h2>Look</h2>
+        <Panel id="location" title="Location">
           <div className="shot-grid">
             <Select label="Backdrop" value={look.backdrop} options={Object.keys(BACKDROPS)} onChange={(v) => setLook((l) => ({ ...l, backdrop: v }))} />
           </div>
@@ -1835,10 +1901,9 @@ export default function Studio() {
             <input type="checkbox" checked={exploring} onChange={(e) => setExploring(e.target.checked)} />
             Explore (walk the character round the place with the arrow keys / WASD; preview only)
           </label>
-        </section>
+        </Panel>
 
-        <section>
-          <h2>Render</h2>
+        <Panel id="render" title="Render">
           <div className="shot-grid">
             <Select label="Size" value={size} options={Object.keys(SIZES)} onChange={setSize} />
             <Select label="FPS" value={String(fps)} options={['24', '30', '60']} onChange={(v) => setFps(Number(v))} />
@@ -1859,7 +1924,7 @@ export default function Studio() {
               <small>Saved in video-threejs/renders/</small>
             </div>
           )}
-        </section>
+        </Panel>
       </aside>
       <Notes />
     </div>
@@ -1922,6 +1987,38 @@ function timeStore() {
 }
 function PlayTime({ store, children }) {
   return children(useSyncExternalStore(store.subscribe, store.get))
+}
+
+// A folding panel; it remembers whether it was open.
+function Panel({ id, title, children }) {
+  const store = `chibi-panel-${id}`
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(store) !== '0'
+    } catch {
+      return true
+    }
+  })
+  const toggle = () =>
+    setOpen((o) => {
+      try {
+        localStorage.setItem(store, o ? '0' : '1')
+      } catch {}
+      return !o
+    })
+  return (
+    <section className={open ? 'fold open' : 'fold'}>
+      <h2>
+        <button type="button" className="fold-head" aria-expanded={open} onClick={toggle}>
+          {title}
+          <i aria-hidden="true" />
+        </button>
+      </h2>
+      <div className="fold-body" hidden={!open}>
+        {children}
+      </div>
+    </section>
+  )
 }
 
 function Select({ label, value, options, onChange, disabled = false, title }) {

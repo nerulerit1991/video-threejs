@@ -790,6 +790,8 @@ export function createStage(canvasParent) {
       m.chibi.joints.root.position.x += charPos.x
       m.chibi.joints.root.position.z += charPos.z
       chibi = m.chibi
+      lastSpots = new Map([[m.id, { x: state.travel.x + charPos.x, z: state.travel.z + charPos.z, yaw: m.chibi.joints.root.rotation.y }]])
+      lastWho = m.id
       castCamShift = { x: 0, z: 0 }
       castTurn = 0
       return
@@ -809,6 +811,8 @@ export function createStage(canvasParent) {
     const shownPlan = w < 0.5 ? pp : pc
     const speakerId = whoOf(shown, cast)
     const base = scenery?.groundAt ? scenery.groundAt(state.travel.x, state.travel.z) : 0
+    lastSpots = new Map()
+    lastWho = speakerId
     for (const m of members) {
       // everyone in the scene so far is there, in the shot or not
       const inThis = inShot(shown, m.id, cast)
@@ -846,6 +850,7 @@ export function createStage(canvasParent) {
         d = Math.atan2(Math.sin(d), Math.cos(d))
         j.rotation.y = camYaw + d * 0.6
       }
+      lastSpots.set(m.id, { x: state.travel.x + charPos.x + off.x, z: state.travel.z + charPos.z + off.z, yaw: j.rotation.y })
     }
     chibi = (members.find((m) => m.id === speakerId) || members[0]).chibi
     // the camera favours the one the shot is about
@@ -866,8 +871,23 @@ export function createStage(canvasParent) {
     castTurn = r0 + Math.atan2(Math.sin(r1 - r0), Math.cos(r1 - r0)) * w
   }
 
-  function setTime(shots, t, { moveCamera = true } = {}) {
+  // Every character of the cast is in the scene: a shot is about one of them,
+  // and the others are in it too (standing with the group, or walking along).
+  let everyoneCache = { shots: null, ids: '', list: null }
+  function withEveryone(shots) {
+    const ids = members.map((m) => m.id)
+    const key = ids.join(',')
+    if (everyoneCache.shots === shots && everyoneCache.ids === key) return everyoneCache.list
+    const cast = ids.map((id) => ({ id }))
+    const list = ids.length < 2 ? shots : shots.map((sh) => (sh.card ? sh : { ...sh, with: ids.filter((id) => id !== whoOf(sh, cast)) }))
+    everyoneCache = { shots, ids: key, list }
+    return list
+  }
+
+  function setTime(shotsIn, t, { moveCamera = true } = {}) {
+    const shots = withEveryone(shotsIn)
     const state = evaluate(shots, t)
+    groupAtTravel = { x: state.travel.x, z: state.travel.z }
     const st = state.stage
     charPos.set(st.char.x, 0, st.char.z)
     poseCast(shots, t, state)
@@ -1103,6 +1123,10 @@ export function createStage(canvasParent) {
   const IDLE_SHOTS = [{ action: 'idle', seconds: 1e6, expression: 'happy' }]
   const EXPLORE_GRADE = Object.fromEntries(GRADES.slice(1).map((g) => [g, g === DEFAULT_GRADE ? 1 : 0]))
   let explore = null
+  // where each character stood in the last frame of the scene (world, travel frame)
+  let lastSpots = new Map()
+  let lastWho = null
+  let groupAtTravel = { x: 0, z: 0 } // the scene's travel (the world under the camera) in the last frame
   function setExplore(on) {
     if (!on) {
       explore = null
@@ -1111,8 +1135,35 @@ export function createStage(canvasParent) {
       for (const m of members) m.chibi.root.visible = true
       return
     }
-    explore = { x: 0, z: 0, yaw: 0, walk: 0, run: 0, t: 0, camYaw: 0, camPitch: 0.27, camDist: 7.8, view: null }
+    // everyone starts where they stand in the scene; you drive the one the shot is about
+    const actors = new Map()
+    members.forEach((m, k) => {
+      const sp = lastSpots.get(m.id) || { x: (k - (members.length - 1) / 2) * GAP, z: 0, yaw: 0 }
+      actors.set(m.id, { x: sp.x, z: sp.z, yaw: sp.yaw, walk: 0, run: 0, seed: k * 3.7 })
+    })
+    const active = actors.has(lastWho) ? lastWho : members[0].id
+    const a = actors.get(active)
+    // the camera starts where the scene's camera was, round the one you drive
+    const sp = lastSpots.get(active)
+    let camYaw = 0
+    let camPitch = 0.27
+    let camDist = 7.8
+    if (sp) {
+      const rel = { x: camera.position.x - (sp.x - groupAtTravel.x), y: camera.position.y - 1.4, z: camera.position.z - (sp.z - groupAtTravel.z) }
+      const flat = Math.hypot(rel.x, rel.z)
+      if (flat > 0.3) {
+        camYaw = Math.atan2(rel.x, rel.z)
+        camPitch = Math.min(1.45, Math.max(0.02, Math.atan2(rel.y, flat)))
+        camDist = Math.min(40, Math.max(2.2, Math.hypot(flat, rel.y)))
+      }
+    }
+    explore = { actors, active, focus: { x: a.x, z: a.z }, t: 0, camYaw, camPitch, camDist, view: null }
   }
+  // which character the keys move (the camera glides over to them)
+  function setExploreActor(id) {
+    if (explore?.actors.has(id)) explore.active = id
+  }
+  const exploreActor = () => explore?.active ?? null
   // drag: sideways swings round him, up / down tilts the view (from near the
   // ground to looking straight down)
   function dragExplore(dx, dy = 0) {
@@ -1129,6 +1180,13 @@ export function createStage(canvasParent) {
     const ex = explore
     if (!ex) return null
     ex.t += dt
+    // the cast may have changed while exploring: newcomers start beside the focus
+    members.forEach((m, k) => {
+      if (!ex.actors.has(m.id)) ex.actors.set(m.id, { x: ex.focus.x + GAP * (k + 1) * 0.6, z: ex.focus.z, yaw: 0, walk: 0, run: 0, seed: k * 3.7 })
+    })
+    for (const id of [...ex.actors.keys()]) if (!members.some((m) => m.id === id)) ex.actors.delete(id)
+    if (!ex.actors.has(ex.active)) ex.active = members[0].id
+    const act = ex.actors.get(ex.active)
     if (keys.turnL) ex.camYaw += dt * 1.6
     if (keys.turnR) ex.camYaw -= dt * 1.6
     if (keys.zoomIn) zoomExplore(Math.exp(-dt * 1.5))
@@ -1146,81 +1204,106 @@ export function createStage(canvasParent) {
     const n = Math.hypot(dx, dz) || 1
     dx /= n
     dz /= n
-    // gait eases in and out, so the legs blend like a shot's walk
-    const wantRun = moving && keys.run ? 1 : 0
-    const wantWalk = moving && !keys.run ? 1 : 0
+    // gait eases in and out, so the legs blend like a shot's walk; the others ease to a stop
     const ease = 1 - Math.exp(-dt * 7)
-    ex.walk += (wantWalk - ex.walk) * ease
-    ex.run += (wantRun - ex.run) * ease
-    const speed = ex.walk * SPEED.walk + ex.run * SPEED.run
+    for (const [id, a] of ex.actors) {
+      const mine = id === ex.active
+      a.walk += ((mine && moving && !keys.run ? 1 : 0) - a.walk) * ease
+      a.run += ((mine && moving && keys.run ? 1 : 0) - a.run) * ease
+    }
+    const speed = act.walk * SPEED.walk + act.run * SPEED.run
     if (moving) {
-      // turn toward where he is going (yaw 0 faces +z), quickly but not snapping
+      // turn toward where they are going (yaw 0 faces +z), quickly but not snapping
       const want = Math.atan2(dx, dz)
-      let d = want - ex.yaw
+      let d = want - act.yaw
       while (d > Math.PI) d -= Math.PI * 2
       while (d < -Math.PI) d += Math.PI * 2
-      ex.yaw += d * (1 - Math.exp(-dt * 10))
-      const fx = Math.sin(ex.yaw)
-      const fz = Math.cos(ex.yaw)
-      const [nx, nz] = stepAround(ex.x, ex.z, ex.x + fx * speed * dt, ex.z + fz * speed * dt, 0, 0)
-      ex.x = nx
-      ex.z = nz
+      act.yaw += d * (1 - Math.exp(-dt * 10))
+      const fx = Math.sin(act.yaw)
+      const fz = Math.cos(act.yaw)
+      const [nx, nz] = stepAround(act.x, act.z, act.x + fx * speed * dt, act.z + fz * speed * dt, 0, 0)
+      // the others are solid too: no walking through them
+      let blocked = false
+      for (const [id, o] of ex.actors) {
+        if (id === ex.active) continue
+        const near = Math.hypot(nx - o.x, nz - o.z)
+        if (near < 1.4 && near < Math.hypot(act.x - o.x, act.z - o.z)) blocked = true
+      }
+      if (!blocked) {
+        act.x = nx
+        act.z = nz
+      }
     }
-    // pose: idle, walk and run blended by the gait
-    const idle = Math.max(0, 1 - ex.walk - ex.run)
-    const pI = poseFor('idle', ex.t, false, ex.t, 1e6)
-    const pW = poseFor('walk', ex.t, false, ex.t, 1e6)
-    const pR = poseFor('run', ex.t, false, ex.t, 1e6)
-    const pose = {}
-    for (const k in pI) pose[k] = (pI[k] || 0) * idle + (pW[k] || 0) * ex.walk + (pR[k] || 0) * ex.run
-    pose.yaw = ex.yaw
-    const m = members[0]
-    for (const o of members) o.chibi.root.visible = o === m // the others wait off screen
-    chibi = m.chibi
-    applyPose(m.chibi.joints, pose)
-    m.chibi.updateFace(faceFor(locate(IDLE_SHOTS, ex.t), ex.t))
-    m.chibi.joints.head.visible = true
+    // the view follows the one you drive (and glides over when you switch)
+    const fk = 1 - Math.exp(-dt * 6)
+    ex.focus.x += (act.x - ex.focus.x) * fk
+    ex.focus.z += (act.z - ex.focus.z) * fk
+    const F = ex.focus
+    const gBase = scenery?.groundAt ? scenery.groundAt(F.x, F.z) : 0
+    for (const m of members) {
+      const a = ex.actors.get(m.id)
+      const t = ex.t + a.seed
+      // pose: idle, walk and run blended by the gait
+      const idle = Math.max(0, 1 - a.walk - a.run)
+      const pI = poseFor('idle', t, false, t, 1e6)
+      const pW = a.walk > 0.001 ? poseFor('walk', t, false, t, 1e6) : pI
+      const pR = a.run > 0.001 ? poseFor('run', t, false, t, 1e6) : pI
+      const pose = {}
+      for (const k in pI) pose[k] = (pI[k] || 0) * idle + (pW[k] || 0) * a.walk + (pR[k] || 0) * a.run
+      pose.yaw = a.yaw
+      m.chibi.root.visible = true
+      applyPose(m.chibi.joints, pose)
+      m.chibi.updateFace(faceFor(locate(IDLE_SHOTS, t), t))
+      m.chibi.joints.head.visible = true
+      const j = m.chibi.joints.root
+      j.position.x += a.x - F.x
+      j.position.z += a.z - F.z
+      if (scenery?.groundAt) j.position.y += THREE.MathUtils.clamp(scenery.groundAt(a.x, a.z) - gBase, -0.6, 0.6)
+      if (m.id === ex.active) chibi = m.chibi
+    }
     charPos.set(0, 0, 0)
     key.position.copy(keyBase)
     key.target.position.set(0, 0, 0)
-    const travel = { x: ex.x, z: ex.z }
+    const travel = { x: F.x, z: F.z }
     groupAt = travel
-    ground.position.set(-(((ex.x % TILE) + TILE) % TILE), 0, -(((ex.z % TILE) + TILE) % TILE))
+    groupAtTravel = travel
+    ground.position.set(-(((F.x % TILE) + TILE) % TILE), 0, -(((F.z % TILE) + TILE) % TILE))
     scenery?.update(travel, ex.t)
     applyLight(1)
     grade.setWeights(EXPLORE_GRADE)
     povBlend = 0
-    // camera: behind and above him, following smoothly
-    // the swing, tilt and zoom ease toward what was asked, round him (not in a
-    // straight line through him)
+    // camera: round the one you drive, following smoothly; the swing, tilt and
+    // zoom ease toward what was asked (round them, not in a straight line through them)
     if (!ex.view) ex.view = { yaw: ex.camYaw, pitch: ex.camPitch, dist: ex.camDist }
     const v = ex.view
     const k = 1 - Math.exp(-dt * 8)
     v.yaw += (ex.camYaw - v.yaw) * k
     v.pitch += (ex.camPitch - v.pitch) * k
     v.dist += (ex.camDist - v.dist) * k
-    const lookY = 1.4 + Math.max(0, 2.2 - v.dist) * 0.2 // close up, look at his face
-    camTarget.set(0, lookY, 0)
-    camPos.set(Math.sin(v.yaw) * Math.cos(v.pitch) * v.dist, lookY + Math.sin(v.pitch) * v.dist, Math.cos(v.yaw) * Math.cos(v.pitch) * v.dist)
+    const lookY = 1.4 + Math.max(0, 2.2 - v.dist) * 0.2 // close up, look at the face
+    const ax = act.x - F.x
+    const az = act.z - F.z
+    camTarget.set(ax, lookY, az)
+    camPos.set(ax + Math.sin(v.yaw) * Math.cos(v.pitch) * v.dist, lookY + Math.sin(v.pitch) * v.dist, az + Math.cos(v.yaw) * Math.cos(v.pitch) * v.dist)
     camPos.y = Math.max(0.4, camPos.y)
     // the camera stays where it is put: if a tree or a wall comes between it and
-    // him, it blocks him (no pulling in)
+    // them, it blocks them (no pulling in)
     camera.position.copy(camPos)
     camera.lookAt(camTarget)
-    focusPoint.set(0, 1.4, 0)
-    // how loud the river is where he stands: near the bank, louder still by the falls
+    focusPoint.set(ax, 1.4, az)
+    // how loud the river is where they stand: near the bank, louder still by the falls
     let water = 0
     const o = scenery?.obstacles
     if (o && o.list.length) {
       const P = o.period
-      const tx = ((((ex.x + (o.offsetX || 0)) % P) + P) % P)
-      const bank = Math.max(0, Math.abs(ex.z - riverZ(tx, P)) - riverHalf(tx, P))
+      const tx = ((((act.x + (o.offsetX || 0)) % P) + P) % P)
+      const bank = Math.max(0, Math.abs(act.z - riverZ(tx, P)) - riverHalf(tx, P))
       let fx = Math.abs(tx - RIVER.fallsX)
       if (fx > P / 2) fx = P - fx
-      const falls = Math.hypot(fx, ex.z - riverZ(RIVER.fallsX, P))
+      const falls = Math.hypot(fx, act.z - riverZ(RIVER.fallsX, P))
       water = 1.1 * Math.exp(-bank / 9) + 0.9 * Math.exp(-falls / 12)
     }
-    return { x: ex.x, z: ex.z, moving: moving && speed > 0.3, running: ex.run > 0.5, water }
+    return { x: act.x, z: act.z, moving: moving && speed > 0.3, running: act.run > 0.5, water, active: ex.active }
   }
 
   function render() {
@@ -1392,7 +1475,7 @@ export function createStage(canvasParent) {
     castReady,
     visibleShare,
     faceBlocked,
-    setTime, setSize, render, dispose, setOutline, setFreeCamera, setCharacter, setCast, setBackdrop, setAO, setDOF, setExplore, exploreFrame, dragExplore, zoomExplore,
+    setTime, setSize, render, dispose, setOutline, setFreeCamera, setCharacter, setCast, setBackdrop, setAO, setDOF, setExplore, setExploreActor, exploreActor, exploreFrame, dragExplore, zoomExplore,
     startPlacing, stopPlacing, setPlaceMode, setPlaceStart,
   }
   return api

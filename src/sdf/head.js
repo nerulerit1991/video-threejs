@@ -15,6 +15,7 @@ import { createDrawnFace, addFaceDecal } from './face2d.js'
 
 export const SCULPT_DETAIL = { Draft: 0.03, Normal: 0.02, Final: 0.013 }
 const PARTS = ['hair', 'brows', 'teeth', 'tongue', 'glasses']
+const FACIAL_HAIR = ['beard', 'mustache']
 // Mouth openings the skin is sculpted at. Talking picks the nearest one each frame:
 // every shape is a real sculpt, so there is no stretching or smearing in between.
 export const MOUTH_LEVELS = [0, 0.18, 0.36, 0.58, 0.8, 1]
@@ -23,10 +24,11 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 // ---------- geometry cache (each part is meshed once per detail level per page load) ----------
 const cache = new Map()
 
-export function loadPart(part, step, open, style = 'memoji', cut = 'messy') {
-  // only the hair depends on the cut
+export function loadPart(part, step, open, style = 'memoji', cut = 'messy', shape = 'default') {
+  // only the hair depends on the cut; only the skin and facial hair on the face shape
   if (!part.startsWith('hair')) cut = 'messy'
-  const key = `${part}|${step}|${open ?? ''}|${style}|${cut}`
+  if (!['skin', 'beard', 'mustache'].includes(part)) shape = 'default'
+  const key = `${part}|${step}|${open ?? ''}|${style}|${cut}|${shape}`
   if (cache.has(key)) return cache.get(key)
   const job = new Promise((resolve, reject) => {
     const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
@@ -38,7 +40,7 @@ export function loadPart(part, step, open, style = 'memoji', cut = 'messy') {
       w.terminate()
       reject(new Error(`Sculpting ${part} failed: ${err.message}`))
     }
-    w.postMessage({ part, step, glassesOn: false, open, style, cut })
+    w.postMessage({ part, step, glassesOn: false, open, style, cut, shape })
   })
   job.catch(() => cache.delete(key))
   cache.set(key, job)
@@ -46,14 +48,14 @@ export function loadPart(part, step, open, style = 'memoji', cut = 'messy') {
 }
 
 // Everything the head needs; `hat` (the hat's kind) swaps the hair for the version pressed under it.
-export async function loadHeadData(step = SCULPT_DETAIL.Normal, { hat = false, style = 'memoji', cut = 'messy' } = {}) {
+export async function loadHeadData(step = SCULPT_DETAIL.Normal, { hat = false, style = 'memoji', cut = 'messy', shape = 'default', beard = false, mustache = false } = {}) {
   // the drawn face needs one smooth skin and no 3D brows, teeth or tongue
   const drawn = style === 'drawn'
-  const names = drawn ? ['hair', 'glasses'] : PARTS
+  const names = [...(drawn ? ['hair', 'glasses'] : PARTS), ...(beard ? ['beard'] : []), ...(mustache ? ['mustache'] : [])]
   const parts = names.map((p) => (p === 'hair' && hat ? (hat === 'cap' ? 'hairUnderCap' : 'hairUnderHat') : p))
   const [skins, rest] = await Promise.all([
-    Promise.all((drawn ? [0] : MOUTH_LEVELS).map((open) => loadPart('skin', step, open, style))),
-    Promise.all(parts.map((p) => loadPart(p, step, undefined, style, cut))),
+    Promise.all((drawn ? [0] : MOUTH_LEVELS).map((open) => loadPart('skin', step, open, style, 'messy', shape))),
+    Promise.all(parts.map((p) => loadPart(p, step, undefined, style, cut, shape))),
   ])
   const data = { skins }
   rest.forEach((d, i) => (data[names[i]] = d))
@@ -70,6 +72,50 @@ function toGeometry(d) {
   if (d.flow) g.setAttribute('flow', new THREE.BufferAttribute(d.flow, 3))
   g.computeBoundingSphere()
   return g
+}
+
+// A stubble shadow on the skin round the beard (and moustache): the same
+// outline as the sculpted beard in model.js, fading out past its edge with a
+// fine grain, so the beard grows out of the skin instead of ending in a step.
+function addStubble(material, { hair, beard, mustache, mouthY }) {
+  const prev = material.onBeforeCompile
+  const prevKey = material.customProgramCacheKey?.() || ''
+  const col = new THREE.Color(hair).lerp(new THREE.Color('#2a211d'), 0.35)
+  material.onBeforeCompile = (sh, renderer) => {
+    prev?.call(material, sh, renderer)
+    sh.uniforms.stubbleColor = { value: col }
+    sh.vertexShader = 'varying vec3 vStubPos;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvStubPos = position;')
+    sh.fragmentShader =
+      'uniform vec3 stubbleColor;\nvarying vec3 vStubPos;\n' +
+      sh.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+  {
+    vec3 p = vStubPos;
+    float my = ${mouthY.toFixed(3)};
+    float stub = 0.0;
+    ${beard ? `{
+      float side = min(1.0, abs(p.x) / 0.86);
+      float top = min(0.0, my - 0.12 + 0.6 * pow(side, 4.0)) + 0.018 * sin(p.x * 19.0 + 1.3) + 0.01 * sin(p.x * 47.0);
+      float back = -0.08 + 0.3 * smoothstep(-0.55, -0.05, p.y);
+      float m = max(p.y - top, back - p.z);
+      m = max(m, -0.98 - p.y);
+      float hole = (length(vec2(p.x / 0.16, (p.y - my) / 0.07)) - 1.0) * 0.07;
+      m = max(m, -hole);
+      stub = max(stub, 1.0 - smoothstep(-0.03, 0.09, m));
+    }` : ''}
+    ${mustache ? `{
+      float d = (length(vec2(p.x / 0.25, (p.y - my - 0.07) / 0.055)) - 1.0) * 0.055;
+      stub = max(stub, (1.0 - smoothstep(-0.02, 0.035, d)) * step(0.35, p.z));
+    }` : ''}
+    float grain = fract(sin(dot(floor(p * 190.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    diffuseColor.rgb = mix(diffuseColor.rgb, stubbleColor, stub * (0.3 + 0.28 * grain));
+  }`,
+      )
+  }
+  material.customProgramCacheKey = () => `${prevKey}|stubble${beard ? 'b' : ''}${mustache ? 'm' : ''}${mouthY}`
+  material.needsUpdate = true
+  return material
 }
 
 // ---------- materials ----------
@@ -183,6 +229,14 @@ export function buildSculptedHead(cfg = {}, { step = SCULPT_DETAIL.Normal } = {}
       color: look.hair, vertexColors: true, roughness: 0.62, sheen: drawn ? 0.25 : 0.6, sheenRoughness: 0.45,
       sheenColor: new THREE.Color(look.hair).lerp(new THREE.Color('#ffffff'), 0.45), envMapIntensity: 0.5,
     }), drawn && look.hairCut === 'buzz' ? 'buzz' : 'hair')),
+    // facial hair: the hair colour, a touch darker and matte
+    // facial hair: the hair colour, matte, with a soft sheen; drawn over the
+    // skin where its thin edges lie close to it (no flicker)
+    facial: own(addDetail(new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(look.hair).lerp(new THREE.Color('#6b5444'), 0.22), vertexColors: true, roughness: 0.85, sheen: 0.5, sheenRoughness: 0.7,
+      sheenColor: new THREE.Color(look.hair).lerp(new THREE.Color('#ffffff'), 0.35),
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+    }), 'hair')),
     teeth: own(new THREE.MeshPhysicalMaterial({ color: '#fbf8f3', vertexColors: true, roughness: 0.3, clearcoat: 0.4 })),
     tongue: own(new THREE.MeshPhysicalMaterial({ color: '#d4696a', vertexColors: true, roughness: 0.45 })),
     glasses: own(new THREE.MeshPhysicalMaterial({ color: '#5d6168', vertexColors: true, roughness: 0.3, metalness: 0.2, clearcoat: 0.5 })),
@@ -195,6 +249,9 @@ export function buildSculptedHead(cfg = {}, { step = SCULPT_DETAIL.Normal } = {}
     lens: own(new THREE.MeshPhysicalMaterial({ color: '#ffffff', transmission: 1, roughness: 0.04, ior: 1.5, thickness: 0.01, clearcoat: 1 })),
   }
   mats.brows = mats.hair
+  if (look.beard || look.mustache) addStubble(mats.skin, { hair: look.hair, beard: !!look.beard, mustache: !!look.mustache, mouthY: drawn ? -0.53 : -0.47 })
+  mats.beard = mats.facial
+  mats.mustache = mats.facial
   if (face) {
     addFaceDecal(mats.skin, face.texture)
     own(face.texture)
@@ -300,7 +357,7 @@ export function buildSculptedHead(cfg = {}, { step = SCULPT_DETAIL.Normal } = {}
   const meshes = {}
   const skins = [] // one sculpted skin per mouth opening (MOUTH_LEVELS)
   let disposed = false
-  const ready = loadHeadData(step, { hat: hatOn && look.hat, style: anime ? 'anime' : drawn ? 'drawn' : 'memoji', cut: look.hairCut || 'messy' }).then((data) => {
+  const ready = loadHeadData(step, { hat: hatOn && look.hat, style: anime ? 'anime' : drawn ? 'drawn' : 'memoji', cut: look.hairCut || 'messy', shape: look.faceShape || 'default', beard: !!look.beard, mustache: !!look.mustache }).then((data) => {
     if (disposed) return
     for (const d of data.skins) {
       const m = new THREE.Mesh(geo(toGeometry(d)), mats.skin)
@@ -311,7 +368,7 @@ export function buildSculptedHead(cfg = {}, { step = SCULPT_DETAIL.Normal } = {}
       skins.push(m)
       group.add(m)
     }
-    for (const part of PARTS) {
+    for (const part of [...PARTS, ...FACIAL_HAIR]) {
       if (!data[part]) continue
       const g = geo(toGeometry(data[part]))
       if (part === 'brows') {
@@ -336,7 +393,7 @@ export function buildSculptedHead(cfg = {}, { step = SCULPT_DETAIL.Normal } = {}
     if (drawn) {
       // sticker-style ink line around the head and hair
       const ink = outlineMaterial(0.016, '#2b1c1a')
-      for (const m of [...skins, meshes.hair]) if (m) m.add(new THREE.Mesh(m.geometry, ink))
+      for (const m of [...skins, meshes.hair, meshes.beard, meshes.mustache]) if (m) m.add(new THREE.Mesh(m.geometry, ink))
     }
     if (anime) {
       for (const m of [meshes.glasses]) if (m) m.userData.noInk = true

@@ -158,6 +158,7 @@ Each shot is a few seconds of what the character does. Fields (use only the list
 - "seconds": number, 1.5 to 12, in steps of 0.5. Long enough for the narrator line (Tagalog ~2.2 words/s, English ~2.5 words/s) plus about 1 s.
 - "action": one of ${list(opts.actions)}. walk/run/slide/"run to walk" move him through the scene; the others stay on the spot.
   "run to walk": runs, then slows down to a walk over the shot (catching his breath, arriving, giving up the chase).
+  "sit": sitting on a plastic chair (waiting, resting, eating, chatting at the store); the chair comes with him.
   "lie down": lying on his back on the ground (knocked out, asleep, fallen, exhausted); the camera looks down on his face.
 - "eyes" (optional): ${list(opts.eyes || ['normal'])}. "open slowly" = waking up or coming to (e.g. with "lie down" for waking on
   the ground), "close slowly" = falling asleep or fainting, "closed" = eyes shut the whole shot. Leave it out for normal eyes.
@@ -618,7 +619,7 @@ Fix only what is wrong; a good shot stays as it is. Fix with these shot fields o
   "apart": false (together, side by side) | true (about 6 m, across the street) | "far" (about 20 m, far away)
   "camera": "full" | "close" | "wide" | "low" | "high" | "birds eye" | "still" | "pov"
   "facing": "front" | "three" | "side" | "back" | "left"   (relative to the camera)
-  "action": "idle" | "walk" | "run" | "run to walk" | "wave" | "jump" | "slide" | "lie down" | "back flip" | "front flip"
+  "action": "idle" | "walk" | "run" | "run to walk" | "wave" | "jump" | "slide" | "sit" | "lie down" | "back flip" | "front flip"
   "expression" and "otherFace": "neutral" | "happy" | "surprised" | "sad" | "crying" | "fear" | "grumpy"
   "tone" (how the line is said): "story" | "warm" | "calm" | "happy" | "excited" | "sad" | "scary" | "mysterious" | "tense" | "urgent" | "whisper" | "angry"
   "talk": true | false (false: the narrator says the line instead of the character)

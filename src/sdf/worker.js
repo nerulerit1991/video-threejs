@@ -1,7 +1,7 @@
 // Meshes one part of the sculpted head off the main thread.
 // The skin is meshed once per mouth opening (`open`), each a clean sculpt.
 import { meshSdf } from './mesher.js'
-import { setStyle, setHairCut, hairCut, skin, hair, hairUnderHat, hairUnderCap, brows, teeth, tongue, glasses, scene, skinTint, hairFlow } from './model.js'
+import { setStyle, setHairCut, setFaceShape, beard, mustache, beardFlow, hairCut, skin, hair, hairUnderHat, hairUnderCap, brows, teeth, tongue, glasses, scene, skinTint, hairFlow } from './model.js'
 
 // Brow hairs run outward along the brow (left brow; the right one is a mirror).
 function browFlow(x, y, z, nx, ny, nz) {
@@ -26,12 +26,15 @@ const PARTS = {
   brows: () => ({ flow: browFlow, f: brows, min: [0.02, 0.28, 0.55], max: [0.65, 0.55, 0.98], fine: 2 }),
   teeth: () => ({ f: teeth, min: [-0.4, -0.6, 0.5], max: [0.4, -0.3, 1.0], fine: 3 }),
   tongue: () => ({ f: tongue, min: [-0.25, -0.78, 0.55], max: [0.25, -0.5, 0.95], fine: 3 }),
+  beard: () => ({ flow: beardFlow, f: beard, min: [-1.15, -1.1, -0.3], max: [1.15, 0.15, 1.15], fine: 2.5 }),
+  mustache: () => ({ flow: beardFlow, f: mustache, min: [-0.32, -0.66, 0.4], max: [0.32, -0.36, 1.15], fine: 4 }),
   glasses: () => ({ f: glasses, min: [-1.0, -0.35, -0.1], max: [1.0, 0.3, 1.15], fine: 2 }),
 }
 
 self.onmessage = (e) => {
-  const { part, step, glassesOn, open = 1, style, cut } = e.data
+  const { part, step, glassesOn, open = 1, style, cut, shape } = e.data
   setStyle(style)
+  setFaceShape(shape)
   setHairCut(cut)
   const P = PARTS[part](open)
   const t0 = performance.now()

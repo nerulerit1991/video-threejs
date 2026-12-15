@@ -876,5 +876,31 @@ export function createCharacter(config = PRESETS[DEFAULT_PRESET]) {
   // Anime style: the whole body gets the same cel shading and ink as the head.
   const untoon = sculpted && cfg.style === 'anime' ? toonify(root, { outline: 0.018 }) : null
 
+  // A plastic chair for the "sit" action; hidden unless the pose sits (see applyPose).
+  {
+    const plastic = M(new THREE.MeshStandardMaterial({ color: 0xeae6dc, roughness: 0.55 }))
+    const chair = new THREE.Group()
+    chair.name = 'chair'
+    chair.visible = false
+    const part = (geo, x, y, z, rx = 0, rz = 0) => {
+      const m = mesh(geo, plastic)
+      m.position.set(x, y, z)
+      m.rotation.set(rx, 0, rz)
+      chair.add(m)
+      return m
+    }
+    const SEAT = 0.25
+    const seatGeo = new THREE.BoxGeometry(0.7, 0.05, 0.6)
+    part(seatGeo, 0, SEAT, -0.1)
+    part(new THREE.BoxGeometry(0.7, 0.62, 0.05), 0, SEAT + 0.33, -0.43, -0.12)
+    for (const sx of [-1, 1]) {
+      part(new THREE.BoxGeometry(0.05, 0.05, 0.5), sx * 0.34, SEAT + 0.22, -0.12) // arm rest
+      part(new THREE.BoxGeometry(0.04, 0.22, 0.04), sx * 0.34, SEAT + 0.11, 0.1)
+      for (const sz of [-0.36, 0.16]) part(new THREE.CylinderGeometry(0.025, 0.032, SEAT, 10), sx * 0.31, SEAT / 2, sz, 0, sx * -0.08)
+    }
+    root.add(chair)
+    j.chair = chair
+  }
+
   return { root, joints: j, updateFace, dispose: () => (dispose(), untoon?.()), ready, config: cfg }
 }

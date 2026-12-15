@@ -107,6 +107,47 @@ export function setHairCut(cut) {
 }
 export const hairCut = () => CUT
 
+// Face shape of the jaw and cheeks: 'default', 'square', 'oval', 'diamond'.
+export const FACE_SHAPES = ['default', 'square', 'oval', 'diamond']
+let SHAPE = 'default'
+export function setFaceShape(shape) {
+  SHAPE = FACE_SHAPES.includes(shape) ? shape : 'default'
+}
+
+function sdRoundBox(x, y, z, hx, hy, hz, r) {
+  const qx = abs(x) - hx + r
+  const qy = abs(y) - hy + r
+  const qz = abs(z) - hz + r
+  return hypot(max(qx, 0), max(qy, 0), max(qz, 0)) + min(max(qx, max(qy, qz)), 0) - r
+}
+
+// The lower face (jaw, cheeks, chin) of the drawn head, by face shape.
+function lowerFace(d, x, y, z) {
+  const ax = abs(x)
+  if (SHAPE === 'square') {
+    // a broad jaw with corners and a wide, flat chin
+    d = smin(d, sdEllipsoid(x, y + 0.3, z - 0.02, 0.97, 0.6, 0.84), 0.3)
+    d = smin(d, sdRoundBox(x, y + 0.52, z - 0.1, 0.86, 0.38, 0.62, 0.2), 0.12)
+    return smin(d, sdEllipsoid(x, y + 0.76, z - 0.22, 0.64, 0.24, 0.5), 0.16)
+  }
+  if (SHAPE === 'oval') {
+    // narrower and longer: slim cheeks, a lower, softly rounded chin
+    d = smin(d, sdEllipsoid(x, y + 0.4, z - 0.04, 0.82, 0.7, 0.82), 0.3)
+    d = smin(d, sdSphere(ax - 0.44, y + 0.46, z - 0.28, 0.36), 0.3)
+    return smin(d, sdEllipsoid(x, y + 0.88, z - 0.2, 0.36, 0.26, 0.44), 0.28)
+  }
+  if (SHAPE === 'diamond') {
+    // wide, high cheekbones; a narrow jaw that tapers to a pointed chin
+    d = smin(d, sdEllipsoid(x, y + 0.32, z - 0.02, 0.84, 0.6, 0.82), 0.3)
+    d = smin(d, sdSphere(ax - 0.64, y + 0.1, z - 0.2, 0.4), 0.22)
+    return smin(d, sdRoundCone(x, y, z, 0, -0.48, 0.3, 0, -0.98, 0.36, 0.3, 0.07), 0.18)
+  }
+  // default: wide and soft, cheeks full and low at the sides, a short rounded chin
+  d = smin(d, sdEllipsoid(x, y + 0.3, z - 0.02, 0.95, 0.6, 0.84), 0.3)
+  d = smin(d, sdSphere(ax - 0.52, y + 0.42, z - 0.28, 0.42), 0.32)
+  return smin(d, sdEllipsoid(x, y + 0.66, z - 0.26, 0.42, 0.26, 0.5), 0.3)
+}
+
 export const EYE = { x: 0.35, y: -0.04, z: 0.73, r: 0.205 }
 // Ears of the drawn character, and the room the hair leaves around them.
 export const EAR = { x: 1.07, y: -0.16, z: -0.02 }
@@ -135,9 +176,7 @@ export function skin(x, y, z, open = 1) {
   if (STYLE === 'drawn') {
     // chibi anime face: wide and soft, cheeks full and low at the sides,
     // a short rounded chin, and a fairly flat front for the drawn features
-    d = smin(d, sdEllipsoid(x, y + 0.3, z - 0.02, 0.95, 0.6, 0.84), 0.3)
-    d = smin(d, sdSphere(ax - 0.52, y + 0.42, z - 0.28, 0.42), 0.32)
-    d = smin(d, sdEllipsoid(x, y + 0.66, z - 0.26, 0.42, 0.26, 0.5), 0.3)
+    d = lowerFace(d, x, y, z)
   } else {
   d = smin(d, sdEllipsoid(x, y + 0.3, z - 0.1, 0.86, 0.62, 0.8), 0.3)
   // full cheeks (pushed up by the smile) and a soft chin
@@ -607,4 +646,87 @@ export function skinTint(x, y, z, open = 1) {
   g = g * (1 - inside) + 0.05 * inside
   b = b * (1 - inside) + 0.07 * inside
   return [r, g, b]
+}
+
+// ---------- facial hair ----------
+// Both are a layer on the skin (so they follow the face shape), cut to a region.
+const mouthY = () => (STYLE === 'drawn' ? -0.53 : -0.47)
+
+// Distance to the skin, corrected near the surface: the blended shapes give a
+// value that runs ahead of the true distance, which made layers too thick.
+function skinDist(x, y, z) {
+  const s = skin(x, y, z, 0)
+  if (abs(s) > 0.25) return s
+  const e = 0.004
+  const gx = skin(x + e, y, z, 0) - s
+  const gy = skin(x, y + e, z, 0) - s
+  const gz = skin(x, y, z + e, 0) - s
+  const g = hypot(gx, gy, gz) / e
+  return g > 0.2 ? s / g : s
+}
+
+// Full beard: along the jaw and chin, up the cheeks to sideburns in front of
+// the ears, open round the mouth.
+export function beard(x, y, z) {
+  const s = skinDist(x, y, z)
+  if (s > 0.12) return s - 0.05 // far from the face: no need for the rest
+  const ax = abs(x)
+  const my = mouthY()
+  // a jawline beard: low at the front, rising to sideburns at the ears; the
+  // top edge wanders a little, as a real beard line does
+  const side = min(1, ax / 0.86)
+  const top = min(0.0, my - 0.12 + 0.6 * side ** 4) + 0.018 * Math.sin(x * 19 + 1.3) + 0.01 * Math.sin(x * 47)
+  const back = -0.08 + 0.3 * smooth(-0.55, -0.05, y) // under the jaw it wraps back; sideburns stay forward
+  let m = max(y - top, back - z)
+  m = max(m, -0.98 - y)
+  // the mouth stays clear
+  const hole = (hypot(x / 0.16, (y - my) / 0.07) - 1) * 0.07
+  m = max(m, -hole)
+  // thin, and thinner still toward its edges so it fades into the skin
+  // instead of ending in a step; fullest on the chin
+  const fade = smooth(0, 0.2, -m)
+  const chin = smooth(-0.66, -0.95, y) * (1 - smooth(0.25, 0.6, ax))
+  const t = 0.003 + (0.01 + 0.014 * chin) * fade + 0.002 * Math.sin(x * 71 + y * 53) * Math.sin(z * 67 - y * 41) * fade
+  return smax(max(s - t, -(s + 0.015)), m, 0.01)
+}
+
+// distance in the face plane (x, y) to a polyline, with the radius along it
+function stroke2(px, py, pts) {
+  let best = 1e9
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, ay, ar] = pts[i]
+    const [bx, by, br] = pts[i + 1]
+    const vx = bx - ax
+    const vy = by - ay
+    const h = Math.min(1, Math.max(0, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)))
+    const dist = hypot(px - ax - vx * h, py - ay - vy * h) - (ar + (br - ar) * h)
+    if (dist < best) best = dist
+  }
+  return best
+}
+
+// Moustache: a full one over the lip, drooping a little at the corners.
+export function mustache(x, y, z) {
+  const s = skinDist(x, y, z)
+  if (s > 0.1) return s - 0.04
+  const my = mouthY()
+  const ax = abs(x)
+  // thin over the lip, thinning out toward the corners
+  const pts = [[0, my + 0.085, 0.028], [0.09, my + 0.08, 0.034], [0.16, my + 0.062, 0.027], [0.21, my + 0.038, 0.013]]
+  const m = max(stroke2(ax, y, pts), 0.35 - z)
+  const t = 0.004 + 0.02 * smooth(0, 0.028, -m) + 0.002 * Math.sin(x * 90)
+  return smax(max(s - t, -(s + 0.015)), m, 0.008)
+}
+
+// facial hair grows down and a little outward
+export function beardFlow(x, y, z, nx, ny, nz) {
+  let tx = x * 0.25
+  let ty = -1
+  let tz = 0
+  const dn = tx * nx + ty * ny + tz * nz
+  tx -= nx * dn
+  ty -= ny * dn
+  tz -= nz * dn
+  const l = Math.hypot(tx, ty, tz) || 1
+  return [tx / l, ty / l, tz / l]
 }

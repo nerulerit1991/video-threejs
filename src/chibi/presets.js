@@ -2,6 +2,9 @@
 import { MESH_HAIR_CUTS, MESH_HAIR_LABELS } from '../sdf/haircuts.js'
 
 // Head accessories.
+export const FACE_SHAPES = ['default', 'square', 'oval', 'diamond']
+export const FACE_SHAPE_LABELS = { default: 'Default (round)', square: 'Square', oval: 'Oval', diamond: 'Diamond' }
+
 export const HAT_STYLES = ['none', 'ninja', 'cap']
 export const HAT_LABELS = { none: 'None', ninja: 'Ninja', cap: 'Cap' }
 // Tops (see src/chibi/character.js).
@@ -46,7 +49,7 @@ export const HAIR_COLORS = {
 export const PRESETS = {
   Chibi: {
     head: 'sculpted', style: 'drawn', hat: 'ninja', hatColor: '#c0392b', skin: '#f4c9ae', hair: '#1c1a1d', hairCut: 'messy', hairStyle: 'quiff', eyes: '#56504f', eyeSize: 1,
-    top: '#3e5a7e', topStyle: 'sweater', bottom: '#2a2e38', bottomStyle: 'pants', shoes: '#e9e9e9', glasses: false,
+    top: '#3e5a7e', topStyle: 'sweater', bottom: '#2a2e38', bottomStyle: 'pants', shoes: '#e9e9e9', glasses: false, faceShape: 'default', beard: false, mustache: false,
   },
 }
 

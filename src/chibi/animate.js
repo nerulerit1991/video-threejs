@@ -3,7 +3,7 @@ import { EXPRESSIONS, FACE_DEFAULTS } from './face.js'
 // Animation is a pure function of time, so a video render is exact and repeatable.
 // A "shot" is one piece of the timeline: what the character does for some seconds.
 
-export const ACTIONS = ['idle', 'walk', 'run', 'run to walk', 'wave', 'jump', 'slide', 'lie down', 'back flip', 'front flip']
+export const ACTIONS = ['idle', 'walk', 'run', 'run to walk', 'wave', 'jump', 'slide', 'sit', 'lie down', 'back flip', 'front flip']
 // Eyes over a shot, on top of the expression: 'open slowly' (waking up, coming
 // to), 'close slowly' (falling asleep, fainting), 'closed'.
 export const EYES = ['normal', 'open slowly', 'close slowly', 'closed']
@@ -20,7 +20,7 @@ export const GRADES = ['none', 'teal orange', 'cool', 'sepia', 'black & white']
 export const DEFAULT_GRADE = 'teal orange' // what a shot gets unless another grade is picked
 // Top speed per action. slide (run, then skid to a stop) changes speed during
 // the shot: see speedOf(). Flips happen on the spot.
-export const SPEED = { idle: 0, walk: 1.25, run: 3.4, 'run to walk': 3.4, wave: 0, jump: 0, slide: 3.4, 'lie down': 0, 'back flip': 0, 'front flip': 0 }
+export const SPEED = { idle: 0, walk: 1.25, run: 3.4, 'run to walk': 3.4, wave: 0, jump: 0, slide: 3.4, sit: 0, 'lie down': 0, 'back flip': 0, 'front flip': 0 }
 // Stride cycles per second; a foot lands twice per cycle (sound effects use this too).
 export const STRIDE = { walk: 1.7, run: 2.7 }
 
@@ -640,6 +640,7 @@ const ZERO = {
   armStretch: 1,
   hipLX: 0, hipLZ: 0, kneeLX: 0, ankleLX: 0,
   hipRX: 0, hipRZ: 0, kneeRX: 0, ankleRX: 0,
+  chair: 0, // 1 = sitting: the character's own chair is shown under them
 }
 
 // Both palms on the cheeks (the surprised face). The chibi's arms are far too
@@ -730,6 +731,23 @@ function gaitPose(p, ph, r) {
 // bigger than the body). lieK: 0 standing … 1 lying, for the fall and getting up.
 export const LIE_PITCH = -1.25
 export const LIE_DROP = -0.6 // root height: the back of the head and the body rest on the ground (measured)
+// Sitting on a plastic chair (the chair comes with the character, see
+// character.js): thighs level, shins down, hands resting on the lap.
+// The hips drop to the seat; the chair stays on the ground (applyPose).
+export const SIT_DROP = -0.3
+function sitPose(p, t) {
+  const breathe = Math.sin(t * 1.9)
+  Object.assign(p, {
+    chair: 1,
+    rootY: SIT_DROP,
+    hipsX: 0, hipsZ: 0, spineZ: 0.01 * Math.sin(t * 0.8),
+    spineX: -0.06 + 0.012 * breathe,
+    hipLX: -1.52, hipRX: -1.5, hipLZ: 0.1, hipRZ: -0.1,
+    kneeLX: 1.48, kneeRX: 1.5, ankleLX: 0.04, ankleRX: 0.02,
+    shoulderLX: -0.5, shoulderLZ: 0.2, elbowLX: -0.75,
+    shoulderRX: -0.5, shoulderRZ: -0.2, elbowRX: -0.75,
+  })
+}
 function liePose(p, t) {
   const breathe = Math.sin(t * 1.6)
   Object.assign(p, {
@@ -775,6 +793,7 @@ function poseFor(action, t, talking, local = 0, len = 1) {
     p.hipRZ = -0.03
 
     if (action === 'lie down') liePose(p, t)
+    else if (action === 'sit') sitPose(p, t)
     else if (action === 'jump') jumpPose(p, local, t)
     else if (action === 'slide') slidePose(p, local, len, t)
     else if (action === 'front flip') flipPose(p, local, t, 1)
@@ -794,7 +813,7 @@ function poseFor(action, t, talking, local = 0, len = 1) {
     // Talk: small nods and a hand gesture when standing.
     p.headX += 0.06 * (noise(t * 3.1 + 5) - 0.4)
     p.headZ += 0.05 * (noise(t * 1.3 + 2) - 0.5)
-    if (action === 'idle' || (action === 'slide' && local > skidStart(len) + SKID + 0.6)) {
+    if (action === 'idle' || action === 'sit' || (action === 'slide' && local > skidStart(len) + SKID + 0.6)) {
       const g = noise(t * 0.9 + 3)
       p.shoulderLX = -0.45 * g
       p.elbowLX = -1.0 * g - 0.12
@@ -995,6 +1014,11 @@ export function applyPose(joints, pose) {
     j['hip' + s].rotation.set(pose['hip' + s + 'X'], 0, pose['hip' + s + 'Z'])
     j['knee' + s].rotation.x = pose['knee' + s + 'X']
     j['ankle' + s].rotation.x = pose['ankle' + s + 'X']
+  }
+  // the chair stays on the ground while the body drops onto it
+  if (j.chair) {
+    j.chair.visible = (pose.chair || 0) > 0.5
+    j.chair.position.y = -pose.rootY
   }
 }
 
